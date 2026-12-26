@@ -492,6 +492,22 @@ describe("the git hook, on a real push", () => {
     expect(run("git", "push", "origin", "change").status).not.toBe(0)
   })
 
+  it("checks a push from a worktree too, which has nothing installed of its own", () => {
+    const tree = mkdtempSync(join(tmpdir(), "mechanics-tree-"))
+    const there = (...a: string[]) => spawnSync("git", a, { cwd: tree, encoding: "utf8", env })
+    try {
+      expect(run("git", "worktree", "add", "-q", "-b", "other", tree).status).toBe(0)
+      const flags = join(tree, "src/flags.gd")
+      writeFileSync(flags, readFileSync(flags, "utf8").replace("climbing := false", "climbing := true"))
+      there("commit", "-qam", "x")
+      const stopped = there("push", "origin", "other")
+      expect(stopped.status).not.toBe(0)
+      expect(stopped.stderr).toContain("docs/mechanics/climb.md: is off but climbing is true.")
+    } finally {
+      rmSync(tree, { recursive: true, force: true })
+    }
+  })
+
   it("never stops a push because the tool is not installed", () => {
     change("src/flags.gd", "climbing := false", "climbing := true")
     commit()
