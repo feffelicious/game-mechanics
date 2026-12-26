@@ -3,11 +3,21 @@ import type { Mech, Overview, Size } from "../overview/types.ts"
 import type { State } from "../types.ts"
 
 /** What a click leads to. */
-export type Go = { mech: string } | { change: number } | { step: string } | { all: true }
-/** A piece of a sentence: words, or a link to something here or outside. */
-export type Bit = { x: string; bold?: boolean; code?: boolean; hit?: boolean } | { k: string; go: Go } | { k: string; href: string }
+export type Go = { mech: string } | { change: number } | { step: string } | { all: true } | { clean: boolean }
+/** A piece of a sentence: words, or a link to something here or outside. `is`: only in the old text, or only in the new. */
+export type Bit =
+  { x: string; bold?: boolean; code?: boolean; hit?: boolean; is?: "del" | "ins" } | { k: string; go: Go } | { k: string; href: string }
 
 export type Lit = State | "gaps"
+/** A state in one word, for the small label on a note. */
+export const BRIEF: Record<State, string> = {
+  live: "Live",
+  off: "Off",
+  building: "Building",
+  planned: "Planned",
+  idea: "Idea",
+  cut: "Cut",
+}
 export const LITS: Record<Lit, [name: string, says: string]> = {
   live: ["Live", "Players have it."],
   off: ["Switched off", "Made, but players can’t reach it."],

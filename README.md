@@ -33,22 +33,27 @@ And keep the files few and short: at most 50 or 60 of them, each read in under a
 ## The map
 
 `npm run mechanics:map` fetches the main branch and the open pull requests, makes one page of them and opens it in the
-browser. With many open, that can take half a minute. The page only shows things: everything on it comes from the files,
-the code, git and GitHub, so there is nothing to arrange or keep up to date by hand. It is a file inside `.git`, so it is
-never checked in. Run the command again for a new one.
+browser. With many open, that can take half a minute. The page is a wall of notes, one for each mechanic. It only shows
+things: everything on it comes from the files, the code, git and GitHub, so there is nothing to arrange or keep up to
+date by hand. It is a file inside `.git`, so it is never checked in. Run the command again for a new one.
 
-- **Each row is an area, and what a mechanic needs is always to its left.** Its look says its state, as the key above the
-  map shows. A black corner means known gaps. Choose a mechanic to see what it needs and what relies on it.
-- **Changes** lists the open pull requests by what players will notice. Choose one, and the map shows the game with it in:
-  blue is what it changes, and an outline is what relies on that. **Before** and **After** go between the two.
+- **Each mechanic is a note, and each area has its colour.** A note's look says its state, as the key under the wall shows.
+  A black corner means known gaps. Drag to move the wall, and use the wheel or the buttons to zoom. Point at a note to
+  read a little about it.
+- **Click a note to pick it up.** Its card is then in the middle, what it needs on its left and what relies on it on its
+  right. The rest wait in piles along the bottom. Escape, or **Whole wall**, puts it back.
+- **What's next** lists the roadmap beside the wall, and numbers the notes by it.
+- **Changes** lists the open pull requests by what players will notice. Choose one, and the wall shows the game with it in:
+  what it changes keeps its colour, and an outline is what relies on that. **Before** and **After** go between the two.
+  Pick up a note to read what was rewritten, word by word, and go through the changed ones with the arrows.
 - **Compare** shows what went in since you last opened the map, or in the last week the first time.
 - **A yellow "!"** is the one to look at: the mechanic's code changed and its file didn't. Often that is right. Sometimes
   the description is no longer true.
 
-The panel keeps apart what the author states, what was found in the code, what is only worked out from that, and what
-can't be known. Lines in a file that several mechanics share are split between them, so a file that holds the rules of
-half the game says little about which of them a change touches. A pull request that conflicts with the game is shown by
-what its author changed, and the page says so.
+The lists and the cards keep apart what the author states, what was found in the code, what is only worked out from that,
+and what can't be known. Lines in a file that several mechanics share are split between them, so a file that holds the
+rules of half the game says little about which of them a change touches. A pull request that conflicts with the game is
+shown by what its author changed, and the page says so.
 
 It always shows the main branch and never the files you are working on. Only while the main branch has no mechanics does it
 show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer, and `gh` signed in
