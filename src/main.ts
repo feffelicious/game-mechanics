@@ -8,7 +8,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { inCommit, onDisk } from "./files.ts"
-import { loadAndCheck } from "./load.ts"
+import { CONFIG, loadAndCheck } from "./load.ts"
 import { unowned, untouched } from "./since.ts"
 import { STATE_WORDS, STATES } from "./types.ts"
 
@@ -21,7 +21,18 @@ const folder = valueOf("--folder") ?? "docs/mechanics"
 const at = valueOf("--at")
 const root = process.cwd()
 const files = at !== undefined ? inCommit(root, at) : onDisk(root)
-const { config, mechanics, problems } = loadAndCheck(files, folder)
+if (!files.exists(`${folder}/${CONFIG}`)) {
+  console.error(`There is no ${folder}/${CONFIG} here. The README of game-mechanics says how to set it up.`)
+  process.exit(1)
+}
+const { config, mechanics, problems } = (() => {
+  try {
+    return loadAndCheck(files, folder)
+  } catch (e) {
+    console.error((e as Error).message)
+    process.exit(1)
+  }
+})()
 
 /** The files changed since the branch left `base`, or none when git can't say (no such branch, not a repository). */
 function changedSince(base: string): string[] {

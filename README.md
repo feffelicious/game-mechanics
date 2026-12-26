@@ -50,7 +50,8 @@ can't be known. Lines in a file that several mechanics share are split between t
 half the game says little about which of them a change touches. A pull request that conflicts with the game is shown by
 what its author changed, and the page says so.
 
-It always shows the main branch and never the files you are working on. It needs git 2.38 or newer, and `gh` signed in
+It always shows the main branch and never the files you are working on. Only while the main branch has no mechanics does it
+show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer, and `gh` signed in
 for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
 makes the page, and `-- --out <file>` puts it somewhere else.
 

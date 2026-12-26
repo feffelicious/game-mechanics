@@ -358,6 +358,33 @@ describe("the installed package", () => {
     change("src/flags.gd", "climbing := false", "climbing := true")
     expect(run("--quiet")).toMatchObject({ status: 1 })
   })
+  it("says what is missing where nothing is set up, and what is wrong with a config", () => {
+    put("docs/mechanics/config.json", "{ nope")
+    expect(run().stderr).toMatch(/^docs\/mechanics\/config\.json can't be read: .+\n$/)
+    rmSync(join(root, "docs/mechanics"), { recursive: true })
+    execFileSync("git", ["init", "-q"], { cwd: root })
+    for (const { status, stderr } of [run(), run("map", "--offline", "--no-open")]) {
+      expect(status).toBe(1)
+      expect(stderr).toMatch(/^There is no docs\/mechanics\/config\.json .+\n$/)
+    }
+  })
+  it("draws the branch in use while the main branch has no mechanics", () => {
+    const git = (...a: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], {
+        cwd: root,
+        stdio: "pipe",
+      })
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "before")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-q", "-b", "mechanics")
+    git("add", "-A")
+    git("commit", "-qm", "x")
+    const { status, stderr } = run("map", "--offline", "--no-open", "--out", "map.html")
+    expect(status).toBe(0)
+    expect(stderr).toContain("main has no mechanics yet, so this shows mechanics.\n")
+    expect(readFileSync(join(root, "map.html"), "utf8")).toContain("<title>Hopper: mechanics</title>")
+  })
   it("draws the map", () => {
     const git = (...a: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], {

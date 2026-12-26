@@ -16,6 +16,14 @@ export function findIn(text: string, source: Source): Found[] {
   }))
 }
 
+function configIn(text: string, file: string): Config {
+  try {
+    return JSON.parse(text) as Config
+  } catch (e) {
+    throw new Error(`${file} can't be read: ${(e as Error).message}`)
+  }
+}
+
 /** Read a folder of mechanics and everything its config points at, and check them. */
 export function loadAndCheck(
   files: Files,
@@ -23,7 +31,7 @@ export function loadAndCheck(
 ): { config: Config; mechanics: Mechanic[]; problems: Problem[]; found: Record<string, Found[]>; roadmap?: string } {
   const read = (path: string) => files.read([path])[0]!
   const { exists } = files
-  const config = JSON.parse(read(`${folder}/${CONFIG}`)) as Config
+  const config = configIn(read(`${folder}/${CONFIG}`), `${folder}/${CONFIG}`)
 
   const problems: Problem[] = []
   const mechanics: Mechanic[] = []

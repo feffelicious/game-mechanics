@@ -3,7 +3,8 @@
  * browser. The page is a file of its own inside `.git`, so it is never checked in; run this again to bring it up to date.
  * `--no-open` only makes it, and doesn't count as a look at what is new. `--offline` asks nobody: the main branch as it
  * was last fetched, and no open changes. `--out <file>` puts it somewhere else. `--folder <path>` reads another folder than
- * docs/mechanics. The main branch is shown and never the files on the disk, and nothing in the project is changed.
+ * docs/mechanics. The main branch is shown and never the files on the disk, and nothing in the project is changed. While
+ * the main branch has no mechanics, in a project that is being set up, it shows what is committed on the branch in use.
  */
 import { spawn } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -12,6 +13,7 @@ import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { collect } from "./collect.ts"
 import { html } from "./html.ts"
+import { CONFIG } from "../load.ts"
 import { Repo, type Pull } from "./repo.ts"
 import type { Overview } from "./types.ts"
 
@@ -37,7 +39,7 @@ const why = (e: unknown) => {
 let pulls: Pull[] | undefined
 let pullsMissing: string | undefined
 let stale: string | undefined
-const { ref, name } = repo.main()
+let { ref, name } = repo.main()
 if (offline) {
   pullsMissing = "It was made offline."
   stale = "it was made offline"
@@ -57,6 +59,19 @@ if (offline) {
       stale = `${name} couldn’t be fetched: ${why(e)}`
     }
   }
+}
+
+const has = (at: string) => repo.ask("rev-parse", "--verify", "--quiet", `${at}:./${folder}/${CONFIG}`) !== undefined
+const setUp = has(ref)
+if (!setUp && !has("HEAD")) {
+  say(`There is no ${folder}/${CONFIG} in ${name}, or in what you have committed. The README of game-mechanics says how to set it up.`)
+  process.exit(1)
+}
+if (!setUp) {
+  const branch = repo.ask("branch", "--show-current") ?? "HEAD"
+  say(`${name} has no mechanics yet, so this shows ${branch}.`)
+  ref = "HEAD"
+  name = branch
 }
 
 // What the trial merges make goes into a folder of its own that is thrown away, and not among the project's objects.
@@ -113,7 +128,8 @@ console.log(out)
 
 if (!args.includes("--no-open")) {
   mkdirSync(own, { recursive: true })
-  writeFileSync(looks, JSON.stringify({ shown: now, ...(last !== undefined ? { before: last } : {}) } satisfies Looks))
+  // What came since the last look is about the main branch.
+  if (setUp) writeFileSync(looks, JSON.stringify({ shown: now, ...(last !== undefined ? { before: last } : {}) } satisfies Looks))
   const [command, ...rest] =
     process.platform === "win32" ? ["cmd", "/c", "start", "", out] : process.platform === "darwin" ? ["open", out] : ["xdg-open", out]
   // Nothing to open it with (a server, a container) is no failure: the path is printed.
