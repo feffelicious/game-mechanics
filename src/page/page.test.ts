@@ -139,6 +139,17 @@ describe("the wall", () => {
     expect([tied(before), tied(after)].map((all) => all.map((l) => l.from))).toEqual([["jump"], ["run"]])
   })
 
+  it("ties nothing to a mechanic that the version shown doesn't have", () => {
+    const D = comparedOf(P, { change: 14 })!
+    const [before, after] = [on(P, LAPTOP, D, false), on(P, LAPTOP, D, true)]
+    expect([before.g.rev["jump"]!.includes("dash"), after.g.rev["jump"]!.includes("dash")]).toEqual([false, true])
+    expect([before, after].map(({ g, wall }) => linksOf(g, wall).length)).toEqual([7, 8])
+    const held = heldOf(before.g, "jump", LAPTOP, 300)
+    expect(held.right).toContain("dash")
+    expect(threadsOf(before.g, "jump", held).some((l) => l.to === "dash")).toBe(false)
+    expect(threadsOf(before.g, "dash", heldOf(before.g, "dash", LAPTOP, 300)).filter((l) => !l.far)).toEqual([])
+  })
+
   it("runs no line behind a note that it doesn't belong to", () => {
     for (const data of [P, large(55), large(150)]) {
       for (const room of WINDOWS) {
@@ -346,6 +357,16 @@ describe("a change on the wall", () => {
     expect(read(show({ k: "cmp" }, pair, { data }))).toContain('" Only its links or formatting.')
     const text = show({ k: "mech", id: "run" }, pair, { data }).groups[1]!.text![0]!
     expect(text).toContainEqual({ k: "run", go: { mech: "ice" } })
+  })
+
+  it("says so when only a section's links changed, and takes no notice of spaces", () => {
+    const { text, sections } = P.mechanics["run"]!
+    const data = edited({
+      text: text.map((t) => t.replaceAll(" ", "  ")),
+      sections: [{ ...sections[0]!, points: ["The [skid](#ice) is silent."] }],
+    })
+    data.changes[0]!.compared.stated[0]!.edited = ["Known gaps"]
+    expect(read(show({ k: "cmp" }, pair, { data }))).toContain('" Only its links or formatting.')
   })
 
   it("puts a few words on each note, and the same shares as in the list", () => {
@@ -762,6 +783,78 @@ describe("the page", () => {
     expect(document.activeElement).toBe(field)
     expect([note("ice"), note("jump")].map((n) => n.className.includes("mute"))).toEqual([false, true])
     expect($(".hit")).toBeNull() // Only its name has the word, and a name is not a quote.
+  })
+
+  it("keeps the focus in the search field while a note is picked up, which one letter doesn't put back", () => {
+    note("stomp").click()
+    const field = $("input") as HTMLInputElement
+    const type = (q: string) => ((field.value = q), field.dispatchEvent(new Event("input", { bubbles: true })))
+    field.focus()
+    type("i")
+    expect([title(), document.activeElement]).toEqual(["Stomp", field])
+    type("ic")
+    expect([title(), document.activeElement]).toEqual(["“ic” is in 1 mechanic", field])
+    type("")
+    expect([$(".panel"), document.activeElement]).toEqual([null, field])
+    note("stomp").click()
+    button("What’s next").focus()
+    button("What’s next").click()
+    expect(document.activeElement).toBe(button("What’s next"))
+  })
+
+  it("keeps the names when zoomed out a little, and only the colours when they no longer fit", () => {
+    const zoomOut = $("[aria-label='Zoom out']")
+    zoomOut.click()
+    expect($(".now").textContent).toBe("77%")
+    expect($(".app").className).not.toContain("far")
+    // Never under 12 pixels on the screen.
+    expect(parseFloat(note("jump").style.fontSize) * (1 / 1.3)).toBeCloseTo(12)
+    open(large(150))
+    for (let i = 0; i < 2; i++) $("[aria-label='Zoom out']").click()
+    expect($(".app").className).toContain("far")
+  })
+
+  it("rings a note no longer once the focus leaves the row about it", () => {
+    button("What’s next").click()
+    button("Wall climb").focus()
+    expect(note("climb").className).toContain("ring")
+    button("Ice").focus()
+    expect([note("climb"), note("ice")].map((n) => n.className.includes("ring"))).toEqual([false, true])
+    button("Close").focus()
+    expect($(".n.ring")).toBeNull()
+  })
+
+  it("says of a mechanic that isn't there only where it is", () => {
+    location.hash = "#change=14&mechanic=jump"
+    open()
+    button("Before").click()
+    expect(note("dash").textContent).toBe("DashNot there yet")
+    button("← Whole wall").click()
+    note("dash").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+    vi.advanceTimersByTime(200)
+    expect($(".tip").textContent).toBe("DashNot there yet, in MovesIt is there in After.")
+    expect($(".n.ring")).toBeNull()
+  })
+
+  it("leads back to a note from a change opened on its card, which starts with what changed", () => {
+    location.hash = "#change=14&mechanic=spikes"
+    open()
+    button("Show only the new text").click()
+    button("Open changes that touch it").click()
+    button("Foes that turn round").click()
+    expect(title()).toBe("Foes that turn round")
+    button("← Back").click()
+    expect(title()).toBe("Foes with spikes")
+    expect(button("Show only the new text")).toBeDefined()
+  })
+
+  it("says on a phone whether the way back is to the wall or to a list", () => {
+    Object.assign(window, { innerWidth: 390, innerHeight: 844 })
+    note("stomp").click()
+    expect($(".trail button").textContent).toBe("← Whole wall")
+    button("What’s next").click()
+    button("Wall climb").click()
+    expect($(".trail button").textContent).toBe("← Back")
   })
 
   it("lights up a state, and puts it out again", () => {

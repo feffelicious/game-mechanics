@@ -161,7 +161,7 @@ export function wallOf(g: Layout, nameOf: (area: string) => string, room: Room):
     let x = EDGE
     for (const b of band.on) {
       const [columns, wide] = [columnsOf(b, band.rows), widthOf(b, band.rows, w)]
-      heads.push({ area: b.area, x, y, w: wide, h: NAME })
+      heads.push({ area: b.area, x, y, w: wide + (b === band.on.at(-1) ? 0 : between - 8), h: NAME })
       b.ids.forEach((id, k) => {
         const row = Math.floor(k / columns)
         at[id] = { k: "wall", x: x + (k % columns) * (w + GAP), y: y + NAME + row * (h + GAP), w, h }
@@ -174,6 +174,8 @@ export function wallOf(g: Layout, nameOf: (area: string) => string, room: Room):
   return { at, heads, W, H: Math.max(0, y - 6), rows: rows.filter((r) => r.length > 0) }
 }
 export const linesThatFit = (h: number) => Math.max(1, Math.floor((h - 5) / TEXT_LINE))
+/** Whether a note this large on the screen still has room for two lines of its name, at the smallest size there is. */
+export const isLegible = (w: number, h: number) => w >= 66 && h >= 33
 
 /**
  * Every tie on the wall, each as a line that runs only where no note is: under the rows, and down between the notes. All
@@ -351,7 +353,7 @@ export function heldOf(g: Layout, id: string, room: Room, tall: number, fanned?:
   farLeft = farLeft.filter((n) => !noRoomLeft.includes(n))
   farRight = farRight.filter((n) => !noRoomRight.includes(n))
 
-  const h = Math.min(tall || 340, y1 - 6)
+  const h = Math.max(60, Math.min(tall || 340, y1 - 6))
   const card = { x: W / 2 - wide / 2, y: within(10, mid - h / 2, y1 + 4 - h), w: wide, h }
   at[id] = { k: "sel", ...card }
 

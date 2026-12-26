@@ -224,7 +224,9 @@ type Rewrite = { parts: Part[]; came: string[]; went: string[]; edited: boolean 
 
 /** A text that says the same keeps its links and its bold words; only one that was rewritten is shown word by word. */
 const laid = (old: string[], now: string[]): { pieces: Piece[][]; edited: boolean } => {
-  const pairs = paired(old.map(plain), now.map(plain))
+  // How much space stands between two words never shows on a page.
+  const words = (s: string) => plain(s).replace(/\s+/g, " ").trim()
+  const pairs = paired(old.map(words), now.map(words))
   let k = 0
   const pieces = pairs.map(([a, b]): Piece[] => {
     const raw = b === null ? undefined : now[k++]
@@ -275,6 +277,7 @@ function rewrite(was: Mech, is: Mech): Rewrite {
 }
 /** The space before a word that went or came is left bare: only the words are struck through or underlined. */
 const signed = (words: string, is: "del" | "ins"): Bit[] => {
+  if (words.trim() === "") return [{ x: words, is }]
   const gap = /^\s*/.exec(words)![0]
   return [...(gap ? x(gap) : []), { x: words.slice(gap.length), is }]
 }
@@ -287,6 +290,8 @@ const asBits = (P: Overview, pieces: Piece[]): Bit[] =>
   })
 const nameIn = (P: Overview, D: Compared, id: string) => (D.after[id] ?? D.before[id] ?? P.mechanics[id])?.name ?? id
 
+/** What can be edited in a file besides its text and its sections (overview/compare.ts). */
+const OTHERWISE = ["name", "what it needs", "the day it was agreed"]
 /** What was rewritten in one file, in short, for the list of what a change does. */
 function rewrittenIn(P: Overview, D: Compared, id: string): Bit[][] {
   const r = rewriteOf(P, D, id)
@@ -299,7 +304,7 @@ function rewrittenIn(P: Overview, D: Compared, id: string): Bit[][] {
   const need = (ids: string[], is: "del" | "ins") => ids.flatMap((n): Bit[] => [...x(" "), { x: nameIn(P, D, n), is }])
   if (r.came.length + r.went.length > 0) out.push([...x("Needs:"), ...need(r.went, "del"), ...need(r.came, "ins")])
   const s = D.stated.find((t) => t.id === id)
-  return out.length === 0 && s?.edited?.includes("text") ? [x("Only its links or formatting.")] : out
+  return out.length === 0 && s?.edited?.some((e) => !OTHERWISE.includes(e)) ? [x("Only its links or formatting.")] : out
 }
 
 // ── A note picked up ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -363,6 +368,13 @@ export function tagOf({ P, g, pair, after }: Shown, id: string, full = false): s
 export const changedIn = (g: Layout, D: Compared) =>
   g.ids.filter((id) => D.mark[id] && D.mark[id] !== "may").sort((a, b) => (D.size[b]?.share ?? 0) - (D.size[a]?.share ?? 0))
 
+/** Where a mechanic is that the version shown doesn't have. */
+export function whereabouts({ P, g, pair }: Shown, id: string): string {
+  const D = comparedOf(P, pair)
+  if (g.M[id]!.gone === "out") return "It is still there in Before."
+  return D && side(P, D.after)[id] ? "It is there in After." : "It came later than both of these versions."
+}
+
 /** What a mechanic's card says. What it needs and what relies on it stand beside the card, as notes. */
 function mechPanel(s: Shown, id: string): Panel {
   const { P, g, pair, after } = s
@@ -370,15 +382,12 @@ function mechPanel(s: Shown, id: string): Panel {
   const m = g.M[id]
   const W = (t: string) => bits(P, t)
   if (!m) return { title: "Not in the game", meta: "No version shown here has it.", groups: [] }
-  if (m.gone) {
-    const why =
-      m.gone === "out"
-        ? "It is still there in Before."
-        : D && side(P, D.after)[id]
-          ? "It is there in After."
-          : "It came later than both of these versions."
-    return { title: m.name, meta: m.gone === "out" ? "Not there any more" : "Not there yet", groups: [{ text: [x(why)] }] }
-  }
+  if (m.gone)
+    return {
+      title: m.name,
+      meta: m.gone === "out" ? "Not there any more" : "Not there yet",
+      groups: [{ text: [x(whereabouts(s, id))] }],
+    }
   const r = D && after && !s.clean ? rewriteOf(P, D, id) : undefined
   const said: Group[] = r?.edited
     ? r.parts.map((p) => ({
