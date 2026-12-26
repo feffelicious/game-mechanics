@@ -13,12 +13,14 @@ const CHOICES = 6
 
 const SECTION = /^(?:the )?(?:answers?|repl(?:y|ies)|responses?) to (?:(?:the|my|your|all|owner['’]s|the owner['’]s) )?comments?$/i
 const IDEA = /\bnew idea\b/i
+const DRAFT = /^the (?:whole )?draft(?: as a whole)?$/i
 const LABEL = /^(?:[-*+]\s+)?[*_]*(changed|changes|question)(?: (?:notes?|mechanics?|files?))?[*_]*\s?:[*_]*(.*)$/i
 const AGREED = /^(?:[-*+]\s+)?[*_]*agreed(?: by [\p{L} ]{1,40}?)?(?: on)?[*_]*\s?:?[*_]*\s*(\d{4}-\d{2}-\d{2})[*_]*\.?$/iu
 const NOTHING = /^\W*(?:nothing|none|no|n\/a)\b/i
 const ITEM = /^(?:[-*+]|\d{1,3}[.)])\s+(\S.*)$/
 const TAG_ALONE = /^<\/?[a-z][^<>]*>$/i
 const LINKED = /\[([^\][]+)\]\(([^)\s(]+)\)/g
+const SIGNED = /\[[^\][]+\]\(([^)\s(]+)\)|`([^`]+)`/g
 
 type Names = Record<string, { name: string }>
 type Line = { text: string; quote?: string; plain?: true }
@@ -123,9 +125,16 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
   const changedIn_ = (value: string): { ids: string[]; all: boolean } => {
     const whole = idOf(value)
     if (whole !== undefined) return { ids: [whole], all: true }
-    if (value.trim() === "" || (NOTHING.test(value) && !value.includes("`"))) return { ids: [], all: true }
-    const signs = value.includes("](") ? [...value.matchAll(LINKED)].map((l) => l[2]!) : [...value.matchAll(/`([^`]+)`/g)].map((l) => l[1]!)
-    const parts = signs.length > 0 ? signs : value.split(/[,;]/).flatMap((p) => (idOf(p) !== undefined ? [p] : p.split(/\band\b|&/i)))
+    if (value.trim() === "") return { ids: [], all: true }
+    // Whatever is named after "nothing" is the reason, and that is worth reading.
+    if (NOTHING.test(value) && idOf(value.split(/[,;]/)[0]!) === undefined)
+      return { ids: [], all: !/[\p{L}\p{N}]/u.test(value.replace(NOTHING, "")) }
+    const signs = [...value.matchAll(SIGNED)].map((l) => (l[1] ?? l[2])!)
+    const others = (signs.length > 0 ? value.replace(SIGNED, ",") : value)
+      .split(/[,;]/)
+      .flatMap((p) => (idOf(p) !== undefined ? [p] : p.split(/\band\b|&/i)))
+    // Beside names that are marked as such, other words only explain.
+    const parts = [...signs, ...(signs.length > 0 ? others.filter((p) => idOf(p) !== undefined) : others)]
     const named = parts.filter((p) => p.trim() !== "").map(idOf)
     const found = named.filter((id) => id !== undefined)
     return { ids: found, all: found.length === named.length }
@@ -149,6 +158,9 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
   /** What a line that only goes on belongs to, and which list the items are for. */
   let open: string[] | undefined
   let list: "points" | "changed" | "options" = "points"
+  /** Whether the list under "Changed:" has begun, and whether an empty line came after that. */
+  let hasChanged = false
+  let isApart = false
   const start = (words: string) => {
     const note = noteOf(words)
     const title =
@@ -178,7 +190,7 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
     }
     if (inside === 0) continue
     if (title) {
-      const isKnown = noteOf(title.words) !== undefined || IDEA.test(title.words)
+      const isKnown = noteOf(title.words) !== undefined || IDEA.test(title.words) || DRAFT.test(title.words)
       const isOut = title.level !== undefined && title.level <= inside
       if ((isQuotedNext(i) && (!isOut || isKnown)) || (title.level !== undefined && !isOut && isKnown)) {
         if (out.comments.length >= MOST) break
@@ -212,6 +224,7 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
       if (quoted && quoted.length > 0) quoted.push("")
       open = undefined
       if (list === "options" && here?.ask?.options.length) list = "points"
+      if (list === "changed" && hasChanged) isApart = true
       continue
     }
     if (TAG_ALONE.test(text)) continue
@@ -250,6 +263,7 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
         here.changed = [...new Set([...here.changed, ...found])]
         if (!all) put(here.text, text)
         list = value === "" ? "changed" : "points"
+        hasChanged = isApart = false
         open = undefined
       }
       continue
@@ -260,7 +274,10 @@ export function answersOf(body: string, names: Names, folder: string): Answers |
         if (here.ask.options.length < CHOICES) here.ask.options.push(cut(bare(item[1]!)))
         continue
       }
+      // After an empty line another list may have begun: then only a name alone is still one of these.
+      if (list === "changed" && isApart && idOf(item[1]!) === undefined) list = "points"
       if (list === "changed") {
+        hasChanged = true
         const { ids: found, all } = changedIn_(item[1]!.split(/: | [–—-] /)[0]!)
         here.changed = [...new Set([...here.changed, ...found])]
         if (all) continue

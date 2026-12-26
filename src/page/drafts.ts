@@ -79,7 +79,6 @@ export const cardField = (s: Shown, id: string): Field => {
 }
 
 // ── The bubbles ─────────────────────────────────────────────────────────────────────────────────────────────────────
-const isWaiting = (k: string) => k === "unsent" || k === "away"
 /** The owner's comments that no draft has answered yet. */
 export function waiting(s: Shown): { unsent: Remark[]; away: Remark[] } {
   const { talk } = speechOf(s)
@@ -93,10 +92,7 @@ export function countsOf(s: Shown): Map<string, number> {
   const add = (id?: string) => id !== undefined && out.set(id, (out.get(id) ?? 0) + 1)
   const c = changeOf(s.P, s.pair)
   const { unsent, away } = waiting(s)
-  if (c?.answers) {
-    if (!s.after) return out
-    for (const a of c.answers.comments) add(a.note)
-  }
+  if (s.after) for (const a of c?.answers?.comments ?? []) add(a.note)
   for (const r of [...unsent, ...away]) if (!c?.answers || (r.draft && r.pull === c.number)) add(r.note)
   return out
 }
@@ -161,7 +157,7 @@ const refusedAgain = (s: Shown, all: Remark[], today: string): Group[] => {
     ? [
         {
           title: "What the agent gets",
-          fold: "task",
+          fold: "again",
           look: "under",
           text: [x("This browser wouldn’t copy it. Select the text and copy it yourself.")],
           task: parcelText(s.P, talk, what, today),
@@ -203,7 +199,7 @@ function talkPanel(s: Shown, today: string): Panel {
   const draftRow = (c: Change): Row => {
     const { comments, agreed } = c.answers!
     const mine = answeredBy(c, talk.remarks).size
-    const asked = comments.filter((a) => isAsked(c, a, talk.remarks)).length
+    const asked = asksIn(s, c)
     const note = [
       `Answers ${mine > 0 && mine === comments.length ? `your ${mine === 1 ? "comment" : inComments(mine)}` : inComments(comments.length)}.`,
       agreed !== undefined ? `Agreed ${day(agreed)}.` : asked > 0 && `${some(asked, "question", "questions")} to you.`,
@@ -291,6 +287,11 @@ function talkPanel(s: Shown, today: string): Panel {
 }
 
 // ── A draft ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+/** How many questions still wait for the owner to say something. */
+const asksIn = (s: Shown, c: Change) => {
+  const { remarks } = speechOf(s).talk
+  return c.answers!.comments.filter((a) => isAsked(c, a, remarks) && !waitingOn(s.P, remarks, c, a, "ask")).length
+}
 /** What the agent asks, and what the owner has answered. */
 function question(s: Shown, c: Change, a: Answer): Group | false {
   const { talk, writing } = speechOf(s)
@@ -306,8 +307,9 @@ function question(s: Shown, c: Change, a: Answer): Group | false {
     ask,
   }
   const key = fieldKey(to)
-  const isOpen = a.ask!.options.length === 0 || writing.has(key) || !!talk.begun[key]
   const isOther = !!mine && !a.ask!.options.includes(mine.words)
+  // One of the answers takes the place of words that were begun. They are kept, and "Something else" has them.
+  const isOpen = writing.has(key) || (!mine && (a.ask!.options.length === 0 || !!talk.begun[key]))
   return {
     id,
     look: "own",
@@ -410,7 +412,7 @@ function deciding(s: Shown, c: Change, today: string): Group[] {
       ...goesIn(s, c),
     ]
   }
-  const asked = comments.filter((a) => isAsked(c, a, talk.remarks)).length
+  const asked = asksIn(s, c)
   const open = asked > 0 ? `${asked === 1 ? "One question is" : `${asked} questions are`} open. Without an answer the agent decides. ` : ""
   return copying(s, what, "Agree to this draft", today, { end: `${open}To change something, comment on its note.` })
 }
@@ -422,7 +424,7 @@ function draftPanel(s: Shown, c: Change, today: string): Panel {
   const { agreed, comments, text } = c.answers!
   const mine = answeredBy(c, talk.remarks)
   const isAllMine = comments.length > 0 && mine.size === comments.length
-  const W = (t: string) => bits(P, t)
+  const W = (t: string) => bits(P, t, [], s.g.M)
   const answered = comments.flatMap((a, i): Group[] => {
     const wantsOut = waitingOn(P, talk.remarks, c, a, "out")
     const canLeave = a.changed.length > 0 && a.said !== "" && agreed === undefined && !wantsOut
@@ -517,7 +519,7 @@ function cardPanel(s: Shown, id: string): Panel {
       said: sent.map((r) => saidBy(s, r, about(r))),
     },
   )
-  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...(c?.answers ? [] : own)] }
+  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own] }
 
   const byMe = answeredBy(c, talk.remarks)
   const all = c.answers.comments.map((a, i) => ({ a, whose: byMe.has(i) ? "You wrote" : "The comment" }))
@@ -530,8 +532,8 @@ function cardPanel(s: Shown, id: string): Panel {
       a.text.length + a.points.length > 0 && {
         look: "own",
         title: "The agent’s answer",
-        text: a.text.map((t) => bits(P, t)),
-        points: a.points.map((t) => bits(P, t)),
+        text: a.text.map((t) => bits(P, t, [], g.M)),
+        points: a.points.map((t) => bits(P, t, [], g.M)),
       },
       question(s, c, a),
     )

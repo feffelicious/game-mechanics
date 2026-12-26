@@ -10,7 +10,7 @@ const NAMES = {
   melt: { name: "Melting ice" },
 }
 const read = (body: string) => answersOf(body, NAMES, "docs/mechanics")
-const one = (body: string) => read(`## Answers to comments\n\n${body}`)!.comments[0]!
+const one = (body: string, at = 0) => read(`## Answers to comments\n\n${body}`)!.comments[at]!
 
 describe("the answers in a pull request's description", () => {
   it("are read as they were asked for", () => {
@@ -133,6 +133,8 @@ Yes.
       points: [],
       changed: [],
     })
+    for (const part of ["### The draft\n\n“Shorter.”", "## The draft\n\n> Shorter.", "### The draft as a whole\n\n> Shorter."])
+      expect(one(`### Ice\n\n> a\n\nb\n\n${part}\n\nDone.`, 1)).toMatchObject({ said: "Shorter.", text: ["Done."] })
     expect(one("> Louder.\n\nDone.")).toMatchObject({ title: "", said: "Louder.", text: ["Done."] })
   })
 
@@ -150,6 +152,18 @@ Yes.
       expect(changed(line)).toEqual(["run", "ice"])
     for (const line of ["Changed: nothing", "Changed: Nothing, it is planned.", "Changed: none", "Changed:"])
       expect(changed(line)).toEqual([])
+    // A name beside a link, or a link beside a name.
+    expect(changed("Changed: [Run and skid](docs/mechanics/run.md), `ice` and Wall climb")).toEqual(["run", "ice", "climb"])
+    // Nothing is nothing, whatever is named as the reason, and the reason is kept.
+    expect(one("### Ice\n\n> a\n\nChanged: nothing (`run` already covers it)")).toMatchObject({
+      changed: [],
+      text: ["Changed: nothing (`run` already covers it)"],
+    })
+    // Another list after it is one of its own. Only a name alone still belongs to the first.
+    expect(one("### Ice\n\n> a\n\nChanged:\n- `run`\n\n- `climb`\n\n- `ice` still needs playtesting\n- nothing else")).toMatchObject({
+      changed: ["run", "climb"],
+      points: ["`ice` still needs playtesting", "nothing else"],
+    })
     // What no mechanic is called stays, for a person to read.
     expect(one("### Ice\n\n> a\n\nChanged: `ice`, `teapot`")).toMatchObject({ changed: ["ice"], text: ["Changed: `ice`, `teapot`"] })
   })

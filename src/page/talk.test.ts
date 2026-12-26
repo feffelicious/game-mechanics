@@ -408,6 +408,20 @@ describe("the lists and the card", () => {
   })
 })
 
+describe("a link in an answer", () => {
+  it("leads to a note that only the draft has", () => {
+    const answers: Answers = { text: [], comments: [{ ...change(21).answers!.comments[0]!, text: ["See [the new ice](#melt)."] }] }
+    const data = { ...P, changes: P.changes.map((c) => (c.number === 21 ? { ...c, answers } : c)) }
+    const g = layOut(data, comparedOf(data, { change: 21 }), true)
+    for (const view of [{ k: "cmp" }, { k: "mech", id: "run" }] as View[]) {
+      const all = panelWith({ P: data, g, after: true, all: false, q: "", pair: { change: 21 } }, view, DAY_).groups.flatMap(
+        (q) => q.text ?? [],
+      )
+      expect(all.flat()).toContainEqual({ k: "the new ice", go: { mech: "melt" } })
+    }
+  })
+})
+
 describe("a link in what anyone may have written", () => {
   it("leads only to a page, a file or a note", () => {
     for (const to of ["javascript:alert`1`", "JavaScript:x", "data:text/html,x", "vbscript:x", "file:///etc", "#constructor", "#__proto__"])
@@ -515,6 +529,56 @@ describe("the page with comments", () => {
     expect(document.activeElement).toBe($("#head"))
   })
 
+  it("opens the text that was asked for when sent and unsent comments stand in one list", async () => {
+    for (const hash of ["#view=comments", "#change=21"]) {
+      disk = memory()
+      open(P, hash)
+      type("The first")
+      press("Enter", { ctrlKey: true })
+      copies("yes")
+      button("Copy ").click()
+      await settle()
+      type("The second")
+      press("Enter", { ctrlKey: true })
+      copies("no")
+      button("Copy again").click()
+      await settle()
+      expect(shown(".task")).toHaveLength(1)
+      expect(document.activeElement).toBe($(".task"))
+      expect($(".task").textContent).toContain("> The first")
+      button("I copied it").click()
+      expect($(".panel").textContent).toContain("The second")
+      expect(button("Copy ")).toBeDefined()
+    }
+  })
+
+  it("shows a comment on a draft where it was written, also in Before", () => {
+    open(P, "#change=21&mechanic=run")
+    button("Before").click()
+    type("Slower.")
+    press("Enter", { ctrlKey: true })
+    expect(shown(".card .qt").map((q) => q.textContent)).toContain("Slower.")
+    expect(note("run").getAttribute("aria-label")).toContain("1 comment")
+    change_().click()
+    expect(document.activeElement).toBe(field(".said"))
+  })
+
+  it("starts anew with one that is taken back", async () => {
+    open(P, "#view=comments")
+    type("Caves.")
+    button("Add").click()
+    button("Copy as a task").click()
+    await settle()
+    const key = `game-mechanics comments: ${P.project}`
+    disk.setItem(key, disk.getItem(key)!.replace('"sent"', '"answered":21,"sent"'))
+    open(P, "#view=comments")
+    button("Take back").click()
+    button("Copy as a task").click()
+    await settle()
+    open(plainP, "#view=comments")
+    expect(title()).toBe("1 comment is with an agent")
+  })
+
   it("never loses what was typed: to Escape, another note, a list or a new map", () => {
     open(plainP)
     note("run").click()
@@ -598,6 +662,21 @@ describe("the page with comments", () => {
     expect($(".panel").textContent).toContain("Your agreement is copied")
     button("I don’t agree").click()
     expect(button("Agree to")).toBeDefined()
+  })
+
+  it("closes the field when one of the answers is chosen, and keeps the words", () => {
+    open(P, "#change=21")
+    button("Something else").click()
+    type("Until", field(".g-own"))
+    button("Yes, all of them").click()
+    expect(field(".g-own")).toBeUndefined()
+    open(P, "#change=21")
+    expect(field(".g-own")).toBeUndefined()
+    button("Something else").click()
+    expect(field(".g-own").value).toBe("Until")
+    // Nor does the list count a question whose answer is on its way.
+    button("Comments").click()
+    expect($(".panel").textContent).not.toContain("question to you")
   })
 
   it("keeps the card and its field in place between Before and After", () => {

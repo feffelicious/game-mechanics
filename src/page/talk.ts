@@ -206,7 +206,7 @@ export const waitingOn = (P: Overview, remarks: Remark[], c: Change, a: Answer, 
       ["unsent", "away"].includes(fates.get(r.id)!.k),
   )
 }
-/** Whether a question still waits for the owner: it isn't while their answer is on its way, or stands among the answers. */
+/** Whether a question is still open: it isn't once the owner's answer stands among those the draft has answered. */
 export const isAsked = (c: Change, a: Answer, remarks: Remark[]) =>
   !!a.ask && ![...answeredBy(c, remarks).values()].some((r) => r.ask !== undefined && sameWords(r.ask) === sameWords(a.ask!.words))
 

@@ -83,7 +83,7 @@ export type Group = {
   /** The heading went, or came. */
   is?: "del" | "ins"
   /** Shown only when its heading is pressed. */
-  fold?: "changes" | "more" | "task" | "done"
+  fold?: "changes" | "more" | "task" | "again" | "done"
   text?: Bit[][]
   points?: Bit[][]
   rows?: Row[]
@@ -425,7 +425,7 @@ function mechPanel(s: Shown, id: string): Panel {
   const { P, g, pair, after } = s
   const D = comparedOf(P, pair)
   const m = g.M[id]
-  const W = (t: string) => bits(P, t)
+  const W = (t: string) => bits(P, t, [], g.M)
   if (!m) return { title: "Not in the game", meta: "No version shown here has it.", groups: [] }
   if (m.gone)
     return {
@@ -576,7 +576,7 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
   const c = changeOf(P, pair)
   const step = stepOf(P, pair)
   const since = !c && !step
-  const W = (t: string) => bits(P, t)
+  const W = (t: string) => bits(P, t, [], g.M)
   const to = side(P, D.after)
   const both = { ...side(P, D.before), ...to }
   const row = (id: string, note: string): Row => ({ name: both[id]!.name, note, swatch: swatchOf(P, both[id]!), go: { mech: id } })

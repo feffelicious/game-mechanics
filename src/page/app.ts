@@ -4,7 +4,7 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { cardField, countsOf, draftsToRead, editKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import { cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -329,7 +329,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       })
     page.copied = { what: parcelKey(what), ok }
     if (ok) return anew()
-    page.fold = "task"
+    // Those that were sent before have a text of their own, beside that of the ones that weren't.
+    const isAgain = "ids" in what && store.talk.remarks.every((r) => !what.ids.includes(r.id) || r.sent !== undefined)
+    page.fold = isAgain ? "again" : "task"
     draw()
     const text = one(".task")
     if (!text) return
@@ -403,6 +405,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         if (was) talk.remarks = talk.remarks.filter((o) => o.id !== was.id)
         else settled(talk, { key: "", to }, words)
       })
+      page.writing.delete(fieldKey(to))
       return redraw(pressed)
     }
     if (deed.do === "remove") {
@@ -414,7 +417,12 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     }
     store.change((talk) => {
       if ("change" in deed) delete talk.agreed[deed.change]
-      else if ("ids" in deed) for (const r of talk.remarks) if (deed.ids.includes(r.id)) delete r.sent
+      else if ("ids" in deed)
+        for (const r of talk.remarks)
+          if (deed.ids.includes(r.id)) {
+            delete r.sent
+            delete r.answered
+          }
     })
     anew()
   }
