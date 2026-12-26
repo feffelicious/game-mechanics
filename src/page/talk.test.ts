@@ -422,6 +422,19 @@ describe("a link in an answer", () => {
   })
 })
 
+describe("a link in a rewritten text", () => {
+  it("leads to a note that only the change has, also where the words are as they were", () => {
+    const c = change(21)
+    const run = { ...c.compared.after["run"]!, text: ["Hold the button to [run](#melt).", "Another line."] }
+    const before = { ...P.mechanics["run"]!, text: ["Hold the button to run."] }
+    const compared = { ...c.compared, before: { ...c.compared.before, run: before }, after: { ...c.compared.after, run } }
+    const data = { ...P, changes: P.changes.map((o) => (o === c ? { ...c, compared } : o)) }
+    const g = layOut(data, compared, true)
+    const card = panelWith({ P: data, g, after: true, all: false, q: "", pair: { change: 21 } }, { k: "mech", id: "run" }, DAY_)
+    expect(card.groups.flatMap((q) => q.text ?? []).flat()).toContainEqual({ k: "run", go: { mech: "melt" } })
+  })
+})
+
 describe("a link in what anyone may have written", () => {
   it("leads only to a page, a file or a note", () => {
     for (const to of ["javascript:alert`1`", "JavaScript:x", "data:text/html,x", "vbscript:x", "file:///etc", "#constructor", "#__proto__"])

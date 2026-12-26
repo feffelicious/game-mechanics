@@ -325,10 +325,10 @@ const signed = (words: string, is: "del" | "ins"): Bit[] => {
   const gap = /^\s*/.exec(words)![0]
   return [...(gap ? x(gap) : []), { x: words.slice(gap.length), is }]
 }
-const asBits = (P: Overview, pieces: Piece[]): Bit[] =>
+const asBits = (P: Overview, pieces: Piece[], there?: object): Bit[] =>
   pieces.flatMap((p, k): Bit[] => {
     if ("del" in p) return signed(p.del, "del")
-    if ("x" in p) return pieces.length === 1 ? bits(P, p.x) : x(p.x)
+    if ("x" in p) return pieces.length === 1 ? bits(P, p.x, [], there) : x(p.x)
     const was = pieces[k - 1]
     return [...(was && "del" in was && !/^\s/.test(p.ins) ? x(" ") : []), ...signed(p.ins, "ins")]
   })
@@ -438,8 +438,8 @@ function mechPanel(s: Shown, id: string): Panel {
     ? r.parts.map((p) => ({
         part: "file" as const,
         ...(p.title !== undefined ? { title: p.title } : {}),
-        text: p.text.map((t) => asBits(P, t)),
-        points: p.points.map((t) => asBits(P, t)),
+        text: p.text.map((t) => asBits(P, t, g.M)),
+        points: p.points.map((t) => asBits(P, t, g.M)),
         ...(p.edited ? { look: "edited" as const } : {}),
         ...(p.is ? { is: p.is } : {}),
       }))
