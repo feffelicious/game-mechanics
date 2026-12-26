@@ -7,9 +7,28 @@ export const CONFIG = "config.json"
 /** Files in the mechanics' folder that are not mechanics. The roadmap is named by the config. */
 const NOT_MECHANICS = ["README.md"]
 
-export function findIn(text: string, source: Source): Found[] {
+/** The part of a file that a source is about, or which of its two ends is not there. */
+function partOf(text: string, source: Source): { part: string } | { lacks: "after" | "before" } {
   // On Windows git may check files out with \r\n, and a pattern is written for \n.
-  return [...text.replaceAll("\r\n", "\n").matchAll(new RegExp(source.pattern, "gm"))].map((m) => ({
+  let part = text.replaceAll("\r\n", "\n")
+  if (source.after !== undefined) {
+    const m = new RegExp(source.after, "m").exec(part)
+    if (!m) return { lacks: "after" }
+    part = part.slice(m.index + m[0].length)
+  }
+  if (source.before !== undefined) {
+    const m = new RegExp(source.before, "m").exec(part)
+    if (!m) return { lacks: "before" }
+    part = part.slice(0, m.index)
+  }
+  return { part }
+}
+
+export function findIn(text: string, source: Source): Found[] {
+  const p = partOf(text, source)
+  // Without one of its ends the part could be anything, so nothing is found and the check says so.
+  if ("lacks" in p) return []
+  return [...p.part.matchAll(new RegExp(source.pattern, "gm"))].map((m) => ({
     name: m[1]!,
     file: source.file,
     ...(m.groups?.["value"] !== undefined ? { value: m.groups["value"] } : {}),
@@ -50,8 +69,12 @@ export function loadAndCheck(
   // Each place is judged by itself: one that finds nothing guards nothing, also when another in the same file does.
   const nothing: Loaded["nothing"] = []
   const look = (what: string, s: Source) => {
-    const there = exists(s.file) ? findIn(read(s.file), s) : []
-    if (there.length === 0) nothing.push({ file: s.file, what })
+    const text = exists(s.file) ? read(s.file) : undefined
+    const there = text !== undefined ? findIn(text, s) : []
+    if (there.length === 0) {
+      const p = text !== undefined ? partOf(text, s) : undefined
+      nothing.push({ file: s.file, what, by: p && "lacks" in p ? p.lacks : "pattern" })
+    }
     return there
   }
   const found: Loaded["found"] = {}

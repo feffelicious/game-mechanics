@@ -34,8 +34,12 @@ export type Mechanic = {
   body: string
 }
 
-/** One place to look for names in the code. The pattern's first group is the name; a group called `value` is optional. */
-export type Source = { file: string; pattern: string }
+/**
+ * One place to look for names in the code. The pattern's first group is the name; a group called `value` is optional.
+ * `after` and `before` limit the search to the part of the file between them: the first match of `after`, and the first of
+ * `before` from there on.
+ */
+export type Source = { file: string; pattern: string; after?: string; before?: string }
 
 export type Config = {
   title: string
