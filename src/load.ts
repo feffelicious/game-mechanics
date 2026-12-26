@@ -47,10 +47,16 @@ export function loadAndCheck(
     if (parsed.mechanic) mechanics.push(parsed.mechanic)
   }
 
-  const found: Loaded["found"] = {}
-  for (const [group, { from }] of Object.entries(config.owned)) {
-    found[group] = from.flatMap((s) => (exists(s.file) ? findIn(read(s.file), s) : []))
+  // Each place is judged by itself: one that finds nothing guards nothing, also when another in the same file does.
+  const nothing: Loaded["nothing"] = []
+  const look = (what: string, s: Source) => {
+    const there = exists(s.file) ? findIn(read(s.file), s) : []
+    if (there.length === 0) nothing.push({ file: s.file, what })
+    return there
   }
+  const found: Loaded["found"] = {}
+  for (const [group, { what, from }] of Object.entries(config.owned)) found[group] = from.flatMap((s) => look(what, s))
+  for (const s of config.numbers ?? []) look("number", s)
   const plans: Record<string, string> = {}
   if (config.plans && !exists(config.plans.folder)) {
     problems.push({ file: config.plans.folder, say: "is not there." })
@@ -60,6 +66,6 @@ export function loadAndCheck(
     for (const [i, text] of files.read(written.map((f) => `${from}/${f}`)).entries()) plans[written[i]!] = text
   }
   const roadmap = config.roadmap !== undefined && exists(config.roadmap) ? read(config.roadmap) : undefined
-  problems.push(...check({ config, folder, mechanics, found, plans, exists, ...(roadmap !== undefined ? { roadmap } : {}) }))
+  problems.push(...check({ config, folder, mechanics, found, nothing, plans, exists, ...(roadmap !== undefined ? { roadmap } : {}) }))
   return { config, mechanics, problems, found, ...(roadmap !== undefined ? { roadmap } : {}) }
 }

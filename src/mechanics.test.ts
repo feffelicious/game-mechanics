@@ -48,6 +48,12 @@ const change = (path: string, from: string, to: string) => {
 /** The config with these files under `shared`. */
 const shared = (...paths: string[]) =>
   JSON.stringify({ ...JSON.parse(FILES["docs/mechanics/config.json"]!), shared: { "What every level needs": paths } })
+/** Change the project's config. */
+const configure = (alter: (config: any) => void) => {
+  const config = JSON.parse(FILES["docs/mechanics/config.json"]!)
+  alter(config)
+  put("docs/mechanics/config.json", JSON.stringify(config))
+}
 const problems = () => loadAndCheck(onDisk(root), "docs/mechanics").problems.map((p) => `${p.file}: ${p.say}`)
 
 beforeEach(() => {
@@ -139,6 +145,21 @@ describe("what the check catches", () => {
       'owns "skills", which the config does not know',
     ],
     ["a pattern that finds nothing", () => put("src/flags.gd", ""), "src/flags.gd: no flag found with the config's pattern"],
+    [
+      "a pattern that finds nothing in a file where another does",
+      () => configure((c) => c.owned.abilities.from.push({ file: "src/player.gd", pattern: "^const SKILL_(\\w+)" })),
+      "src/player.gd: no ability found with the config's pattern",
+    ],
+    [
+      "a pattern for numbers that finds nothing",
+      () => configure((c) => (c.numbers = [{ file: "src/player.gd", pattern: "^let (\\w+) = (?<value>\\d+)" }])),
+      "src/player.gd: no number found with the config's pattern",
+    ],
+    [
+      "numbers whose file is gone",
+      () => configure((c) => (c.numbers = [{ file: "src/numbers.gd", pattern: "^const (\\w+) = (?<value>\\d+)" }])),
+      "src/numbers.gd: no number found with the config's pattern",
+    ],
     [
       "live with its switch off",
       () => change("src/flags.gd", "double_jump := true", "double_jump := false"),
@@ -527,6 +548,18 @@ describe("the git hook, on a real push", () => {
     expect(stopped.stderr).toContain("docs/mechanics: 1 to fix:\n  docs/mechanics/climb.md: is off but climbing is true.\n")
     // On its own, the command is still about everything.
     expect(run("node", TOOL, "--quiet").stderr).toContain("docs/mechanics: 2 to fix:")
+  })
+
+  it("stops a mistake that the main branch has made as well since the branch began", () => {
+    put("docs/plans/2-swim.md", "# Swim\n")
+    commit()
+    run("git", "push", "--no-verify", "origin", "change:main")
+    run("git", "checkout", "-qb", "beside", "change~1")
+    put("docs/plans/2-swim.md", "# Swimming\n")
+    commit()
+    const stopped = run("git", "push", "origin", "beside")
+    expect(stopped.status).not.toBe(0)
+    expect(stopped.stderr).toContain("docs/mechanics: 1 to fix:\n  docs/plans/2-swim.md: belongs to no mechanic.")
   })
 
   it("stops for everything on a first push, when there is nothing yet to compare with", () => {

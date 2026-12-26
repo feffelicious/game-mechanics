@@ -132,6 +132,7 @@ change is for. The map sorts the open changes by it.
 - a plan belongs to no mechanic, or has a `Status` line
 - something planned, being built or switched off is missing from the roadmap
 - something live, switched off or being built names no code, once the config has `shared`
+- a pattern under `owned` or `numbers` finds nothing, because the code moved or the pattern is wrong
 
 It can't tell whether the words are true. `-- --state planned,off` shows only those states.
 
