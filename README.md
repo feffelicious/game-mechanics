@@ -145,7 +145,7 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
    Then:
 
    ```
-   npm install --save-dev github:feffelicious/game-mechanics#v1.0.0
+   npm install --save-dev github:feffelicious/game-mechanics
    ```
 
 2. Add the commands to `package.json`:
@@ -210,7 +210,12 @@ what to fix. It reads the commit that is pushed, so a fix has to be committed to
 
 ### A newer version
 
-Install it again with the new number, for example `#v1.1.0`. Nothing changes in your project until you do.
+```
+npm update game-mechanics
+```
+
+`package-lock.json` holds the exact commit your project uses, so nothing changes in it until you do this. To go back, install
+the one you had: `npm install --save-dev github:feffelicious/game-mechanics#<commit>`.
 
 ## Changing this tool
 

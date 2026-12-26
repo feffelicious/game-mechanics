@@ -14,7 +14,8 @@
 `npm run check` runs the typecheck and the tests. After a change to the page, look at it in a browser, wide, narrow and with
 a game that has long chains.
 
-## A new version
+## What reaches the projects
 
-Set the number in `package.json`, commit, and push a tag with the same number (`v1.1.0`). Projects name the tag they use, so
-never move one. A change to the files' format or to the config that makes an existing project fail is a new first number.
+Projects take whatever is on `main` when they run `npm update game-mechanics`, so `main` must always work: push only when
+the checks pass, on Windows too. Raise the number in `package.json` with a change they will notice. When the files' format or
+the config changes so that an existing project would fail, raise the first number and say in the commit what to do about it.
