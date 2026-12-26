@@ -174,8 +174,8 @@ export function wallOf(g: Layout, nameOf: (area: string) => string, room: Room):
   return { at, heads, W, H: Math.max(0, y - 6), rows: rows.filter((r) => r.length > 0) }
 }
 export const linesThatFit = (h: number) => Math.max(1, Math.floor((h - 5) / TEXT_LINE))
-/** Whether a note this large on the screen still has room for two lines of its name, at the smallest size there is. */
-export const isLegible = (w: number, h: number) => w >= 66 && h >= 33
+/** Whether a note this large on the screen can hold its name. With one line, or in a narrower note, most names are cut. */
+export const isLegible = (w: number, h: number) => w >= 66 && linesThatFit(h) >= 2
 
 /**
  * Every tie on the wall, each as a line that runs only where no note is: under the rows, and down between the notes. All
