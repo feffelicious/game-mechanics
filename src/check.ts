@@ -72,7 +72,8 @@ export function check(l: Loaded): Problem[] {
     }
 
     for (const c of m.code) if (!l.exists(c)) say(`names code that is not there: ${c}`)
-    if (m.code.length === 0 && (m.state === "live" || m.state === "off" || m.state === "building")) {
+    // Without `shared` a project hasn't sorted its code by mechanic, as while it is a prototype.
+    if (l.config.shared !== undefined && m.code.length === 0 && ["live", "off", "building"].includes(m.state)) {
       say(`is ${m.state} but names no code.`)
     }
     for (const p of m.plans) if (!(p in l.plans)) say(`names a plan that is not there: ${p}`)

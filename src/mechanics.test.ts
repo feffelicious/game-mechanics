@@ -72,6 +72,12 @@ describe("a project whose files agree with its code", () => {
     expect(problems()).toEqual([])
   })
 
+  it("asks for no code before the project has sorted it, as in a prototype", () => {
+    change("docs/mechanics/jump.md", "code: [src/player.gd]\n", "")
+    expect(problems()).toEqual([])
+    put("docs/mechanics/config.json", shared())
+    expect(problems()).toEqual(["docs/mechanics/jump.md: is live but names no code."])
+  })
   it("finds the same names and values in code with Windows line endings", () => {
     const code = "const SPEED = 180\nconst SIZES = {\n  small: 1,\n}\nconst LAST = 2\n"
     const source = { file: "src/player.gd", pattern: "^const (\\w+) = (?<value>[^\\n]*[^\\n{]|{[\\s\\S]*?^}.*)$" }
@@ -198,7 +204,6 @@ describe("what the check catches", () => {
       () => change("docs/mechanics/jump.md", "[src/player.gd]", "[src/hero.gd]"),
       "names code that is not there: src/hero.gd",
     ],
-    ["live without code", () => change("docs/mechanics/jump.md", "code: [src/player.gd]\n", ""), "is live but names no code"],
     [
       "a missing plan",
       () => change("docs/mechanics/climb.md", "[1-climb.md]", "[2-climb.md]"),

@@ -183,7 +183,7 @@ export function collect(asked: Asked): Overview {
       draft,
       opened,
       on: under.get(number)!.map((q) => q.number),
-      notice: noticeOf(says, compared.files > 0),
+      notice: noticeOf(says, compared.files > 0 || config.game_code === undefined),
       ...(says ? { says } : {}),
       breaks,
       conflicts: merged.conflicts,
@@ -240,6 +240,7 @@ export function collect(asked: Asked): Overview {
     ...(config.game_code !== undefined && config.shared !== undefined
       ? { code: { files: now.files.all().filter(game).length, shared, unowned: loose.length - shared } }
       : {}),
+    ...(config.game_code === undefined ? { blind: true as const } : {}),
     changes: changes.reverse(),
     ...(changesMissing !== undefined ? { changesMissing } : {}),
     ...(ends ? { since: ends } : {}),

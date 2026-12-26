@@ -18,6 +18,7 @@ import {
   outside,
   percent,
   planName,
+  plural,
   share,
   shortPath,
   some,
@@ -122,13 +123,16 @@ const NOTICE: [Change["notice"], string, string?][] = [
   ["none", "No game code"],
 ]
 
+/** Whether no mechanic names its code, as in a prototype. Then only their files tell which of them a change is about. */
+const unsorted = (P: Overview) => Object.values(P.mechanics).every((m) => m.code.length === 0)
+
 function changesPanel({ P }: Shown): Panel {
   const row = (c: Change): Row => {
     const n = Object.keys(c.compared.size).length
     const sub = [
       `#${c.number}`,
       c.draft && "draft",
-      n > 0 ? `code of ${some(n, "mechanic", "mechanics")}` : c.compared.files > 0 && "only code no mechanic owns",
+      n > 0 ? `code of ${some(n, "mechanic", "mechanics")}` : c.compared.files > 0 && !unsorted(P) && "only code no mechanic owns",
       c.breaks.length > 0 && "check fails",
     ]
     const lead = c.notice === "now" ? firstSentence(c.says!.text[0] ?? c.says!.points[0] ?? "") : ""
@@ -140,7 +144,7 @@ function changesPanel({ P }: Shown): Panel {
     ...(P.changesMissing !== undefined ? { meta: P.changesMissing } : {}),
     groups: NOTICE.map(([notice, title, why]) => ({ title, why, rows: P.changes.filter((c) => c.notice === notice).map(row) }))
       .filter((p) => p.rows.length > 0)
-      .map((p) => ({ title: `${p.title} (${p.rows.length})`, rows: p.rows, ...(p.why ? { text: [x(p.why)] } : {}) })),
+      .map((p) => ({ title: `${p.title} (${p.rows.length})`, rows: p.rows, ...(p.why && !P.blind ? { text: [x(p.why)] } : {}) })),
   }
 }
 
@@ -227,7 +231,7 @@ function happened({ P, g, pair }: Shown, D: Compared, id: string): Group | undef
     ...(mark ? { swatch: mark } : {}),
     ...(D.still.includes(id) ? { flag: "Its description didn’t change, so check that it is still true." } : {}),
     text: text.map((t) => bits(P, t)),
-    rows: steps.slice(0, 6).map(stepRow),
+    rows: steps.slice(0, 6).map((s) => stepRow(P, s)),
     ...more(steps.length - 6, steps.length === 7 ? "earlier change" : "earlier changes"),
   }
 }
@@ -329,9 +333,18 @@ export function spanOf(P: Overview, pair: Pair): string {
   return P.since?.looked ? `Since you last looked, ${day(P.since.at)}` : `Since ${day(P.since!.at)}`
 }
 
-function stepRow(s: Step): Row {
+function stepRow(P: Overview, s: Step): Row {
   const n = Object.keys(s.compared.size).length
-  const code = n > 0 ? `code of ${some(n, "mechanic", "mechanics")}` : s.compared.files > 0 ? "code of no mechanic" : "no game code"
+  const { files, lines } = s.compared
+  const code = P.blind
+    ? ""
+    : files > 0 && unsorted(P)
+      ? some(lines, "line of code", "lines of code")
+      : n > 0
+        ? `code of ${some(n, "mechanic", "mechanics")}`
+        : files > 0
+          ? "code of no mechanic"
+          : "no game code"
   return { name: s.title, note: [s.number !== undefined && `#${s.number}`, day(s.at), code].filter(Boolean).join(", "), go: { step: s.id } }
 }
 
@@ -362,7 +375,7 @@ function facts(D: Compared): string[] {
       if (here.length === 0) continue
       const which = here.length <= 3 ? `: ${listed(here.map((v) => `\`${v.name}\``))}` : ""
       out.push(
-        `${some(here.length, `${how === "new" ? "new " : ""}${what}`, `${how === "new" ? "new " : ""}${what}s`)}${how === "gone" ? " gone" : ""}${which}`,
+        `${some(here.length, `${how === "new" ? "new " : ""}${what}`, `${how === "new" ? "new " : ""}${plural(what)}`)}${how === "gone" ? " gone" : ""}${which}`,
       )
     }
   }
@@ -390,7 +403,10 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
           points: c.says.points.slice(0, 3).map(W),
           ...more(Math.max(0, c.says.text.length - 2) + Math.max(0, c.says.points.length - 3), "more in the pull request"),
         }
-      : { title: "What changes for players", text: [x(`The pull request doesn’t say.${D.files > 0 ? "" : " It changes no game code."}`)] })
+      : {
+          title: "What changes for players",
+          text: [x(`The pull request doesn’t say.${D.files > 0 || P.blind ? "" : " It changes no game code."}`)],
+        })
 
   // ── What went in ──────────────────────────────────────────────────────────────────────────────────────────────────
   const went = since ? [...P.steps].sort((a, b) => Number(b.compared.files > 0) - Number(a.compared.files > 0)) : []
@@ -428,10 +444,12 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
 
   // ── What the code shows ───────────────────────────────────────────────────────────────────────────────────────────
   const loose = D.loose.reduce((n, l) => n + l.lines, 0)
-  const lines =
-    D.files === 0
+  const bare = unsorted(P)
+  const lines = P.blind
+    ? "The config doesn’t say which files are the game’s code (`game_code`), so this can’t tell whether it changed."
+    : D.files === 0
       ? "No game code changed."
-      : `**${some(D.lines, "line", "lines")}** of game code changed.${loose === D.lines ? " None of them belong to a mechanic." : loose > 0 ? ` **${digits(loose)}** of them belong to no mechanic.` : ""}`
+      : `**${some(D.lines, "line", "lines")}** of game code changed.${bare ? " The mechanics don’t name their code here, so the map can’t show which ones that touches." : loose === D.lines ? " None of them belong to a mechanic." : loose > 0 ? ` **${digits(loose)}** of them belong to no mechanic.` : ""}`
   const refs = (id: string) => {
     const all = since ? P.steps.filter((s) => s.compared.size[id] && s.number !== undefined).map((s) => `#${s.number}`) : []
     return all.length > 3 ? `${all.slice(0, 3).join(", ")} and ${all.length - 3} more` : all.join(", ")
@@ -511,10 +529,14 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
 
   const hit = Object.values(D.mark).filter((m) => m !== "may").length
   const of = since ? `${hit} of ${some(Object.keys(to).length, "mechanic", "mechanics")}` : some(hit, "mechanic", "mechanics")
-  const reachOf = `${since ? "They touch" : "Touches"} ${hit > 0 ? of : "no mechanic"}.`
+  const reachOf = bare
+    ? D.told
+      ? ` ${since ? "They edit" : "Edits"} ${hit > 0 ? `the files of ${of}` : "no mechanic’s file"}.`
+      : ""
+    : ` ${since ? "They touch" : "Touches"} ${hit > 0 ? of : "no mechanic"}.`
   const free = share(loose, D.lines)
   const part =
-    D.files === 0 || free < 10
+    D.files === 0 || free < 10 || bare
       ? ""
       : ` ${loose === D.lines ? "None" : `${free}%`} of ${since ? "the changed" : "its"} code belongs to ${loose === D.lines ? "a mechanic, so the map shows none of it" : "no mechanic, so the map shows only part of it"}.`
   const page = (to: string) =>
@@ -522,11 +544,13 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   const body = [
     told,
     found,
-    outsideMap(
-      false,
-      P.code ? "Code that belongs to nobody" : "Code that belongs to no mechanic",
-      `The map can’t show it. Name it in its mechanic’s file${P.code ? ", or among the shared code if it serves many" : ""}.`,
-    ),
+    bare
+      ? outsideMap(false, "Where the code changed", "By how much of the change is in each file.")
+      : outsideMap(
+          false,
+          P.code ? "Code that belongs to nobody" : "Code that belongs to no mechanic",
+          `The map can’t show it. Name it in its mechanic’s file${P.code ? ", or among the shared code if it serves many" : ""}.`,
+        ),
     outsideMap(true, "Shared code", "It serves many mechanics, so the map can’t show which ones notice."),
     relies,
     unknown,
@@ -535,7 +559,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   if (c) {
     return {
       title: c.title,
-      meta: `#${c.number}${c.draft ? ", a draft" : ""}, opened ${dayAndYear(c.opened)}. ${reachOf}${part}`,
+      meta: `#${c.number}${c.draft ? ", a draft" : ""}, opened ${dayAndYear(c.opened)}.${reachOf}${part}`,
       groups: groups(
         says,
         c.breaks.length > 0 && { title: "The check would fail", look: "bad", text: c.breaks.map(W) },
@@ -548,17 +572,17 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   if (step) {
     return {
       title: step.title,
-      meta: `${step.number !== undefined ? `#${step.number} went in on ` : "Went in on "}${dayAndYear(step.at)}. ${reachOf}${part}`,
+      meta: `${step.number !== undefined ? `#${step.number} went in on ` : "Went in on "}${dayAndYear(step.at)}.${reachOf}${part}`,
       groups: groups(...body, page(step.number !== undefined ? `pull/${step.number}` : `commit/${step.id}`)),
     }
   }
   return {
     title: spanOf(P, pair!),
-    meta: `${some(P.since!.count, "change", "changes")} went in. ${reachOf}${part}`,
+    meta: `${some(P.since!.count, "change", "changes")} went in.${reachOf}${part}`,
     groups: groups(
       {
         title: "What went in",
-        rows: list.map(stepRow),
+        rows: list.map((s) => stepRow(P, s)),
         ...(list.length < went.length
           ? { more: { words: `Show all ${went.length}`, go: { all: true } as Go } }
           : more(P.since!.count - P.steps.length, "earlier")),

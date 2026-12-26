@@ -131,6 +131,7 @@ change is for. The map sorts the open changes by it.
 - a file, link, plan or piece of code that is named is not there
 - a plan belongs to no mechanic, or has a `Status` line
 - something planned, being built or switched off is missing from the roadmap
+- something live, switched off or being built names no code, once the config has `shared`
 
 It can't tell whether the words are true. `-- --state planned,off` shows only those states.
 
@@ -189,8 +190,8 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 | `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state |
 | `plans` | The folder where each plan must belong to a mechanic, and the files in it that aren't plans |
 | `roadmap` | The file that must list what is planned, being built or switched off |
-| `game_code` | A pattern for the paths players meet, without tests |
-| `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, game code that is neither here nor in a mechanic's `code` gets a note |
+| `game_code` | A pattern for the paths players meet, without tests. It tells a change to the game from one to its documents |
+| `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, what is built must name its `code`, and game code that is neither there nor here gets a note |
 | `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned` |
 | `unknowable` | For the map: what no file can tell once certain files change, such as how a model behaves with new instructions. `say` is the sentence and `paths` the files or folders |
 
@@ -199,9 +200,10 @@ keeps the files honest.
 
 ### While you are still prototyping
 
-Leave out `code`, `game_code`, `shared` and the check before a push. They slow you down while whole files are rewritten,
-and say little while the rules of many mechanics share one file. The files, their states, what they need and the roadmap
-are worth it from the first day. Add the rest when you mean to keep the code.
+Leave out `code`, `shared` and the check before a push. They slow you down while whole files are rewritten, and say little
+while the rules of many mechanics share one file. The map then can't show which mechanics a change in the code touches. The
+files, their states, what they need, what playing showed and the roadmap are worth it from the first day. Add the rest when
+you mean to keep the code.
 
 ### Checking before a push
 

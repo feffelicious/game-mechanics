@@ -135,6 +135,8 @@ export type Overview = {
   /** What the check compares with the code: the config's words for what must have one owner. */
   owned: string[]
   code?: { files: number; shared: number; unowned: number }
+  /** The config has no `game_code`, so nobody can say whether a change altered the game's code. */
+  blind?: true
   changes: Change[]
   /** Why the open changes, or some of them, are missing. */
   changesMissing?: string

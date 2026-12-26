@@ -39,6 +39,15 @@ export const clock = (s: string) => {
 
 export const digits = (n: number) => String(n).replace(/\B(?=(\d{3})+$)/g, "\u00a0")
 export const some = (n: number, one: string, many: string) => `${digits(n)} ${n === 1 ? one : many}`
+/** More of a thing whose name the config gives in the singular. */
+export const plural = (one: string) =>
+  /is$/.test(one)
+    ? one.replace(/is$/, "es")
+    : /[^aeiou]y$/.test(one)
+      ? one.replace(/y$/, "ies")
+      : /(s|x|z|ch|sh)$/.test(one)
+        ? `${one}es`
+        : `${one}s`
 export const listed = (all: string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`)
 export const percent = (n: number) => (n < 1 ? "under 1%" : `${n}%`)
 export const share = (n: number, of: number) => Math.round((n / Math.max(1, of)) * 100)

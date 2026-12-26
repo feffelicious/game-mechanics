@@ -6,7 +6,7 @@ import { hashOf, headline, opening, sidesOf, start } from "./app.ts"
 import { search, stemsOf } from "./find.ts"
 import { layOut } from "./map.ts"
 import { comparedOf, panelOf, type Pair, type Panel, type View } from "./panels.ts"
-import { bits, digits, firstSentence, listed, plain, planName, shortPath } from "./words.ts"
+import { bits, digits, firstSentence, listed, plain, planName, plural, shortPath } from "./words.ts"
 
 let game: Hopper
 let P: Overview
@@ -188,6 +188,36 @@ describe("the panels", () => {
     )
   })
 
+  it("say no more of the code than a prototype's files can tell", () => {
+    const mechanics = Object.fromEntries(Object.entries(P.mechanics).map(([id, m]) => [id, { ...m, code: [] }]))
+    const none = { size: {}, still: [] }
+    const changes = P.changes.map((c) => ({ ...c, compared: { ...c.compared, ...none } }))
+    const steps = P.steps.map((s) => ({ ...s, compared: { ...s.compared, ...none } }))
+    const light: Overview = { ...P, mechanics, changes, steps, code: undefined }
+    const one = read(show({ k: "cmp" }, { change: 14 }, { data: light }))
+    expect(one[1]).toMatch(/^#14, opened 10 February 2026\. Edits the files of \d mechanics\.$/)
+    expect(one).toContain(
+      "5 lines of game code changed. The mechanics don’t name their code here, so the map can’t show which ones that touches.",
+    )
+    expect(one).toContain("# Where the code changed")
+    expect(one.join()).not.toContain("belong")
+    expect(read(show({ k: "cmp" }, { since: true }, { data: light })).join("\n")).toMatch(/#13, 9 February, \d+ lines? of code/)
+    expect(read(show({ k: "changes" }, undefined, { data: light })).join()).not.toMatch(/code of|no mechanic owns/)
+  })
+
+  it("say nothing of the code when nobody said which files are the game's", () => {
+    const quiet = <T extends { compared: Overview["changes"][number]["compared"] }>(c: T): T => ({
+      ...c,
+      compared: { ...c.compared, size: {}, files: 0, lines: 0, loose: [] },
+    })
+    const blind: Overview = { ...P, blind: true, changes: P.changes.map(quiet), steps: P.steps.map(quiet) }
+    for (const pair of [{ change: 18 }, { step: P.steps[0]!.id }, { since: true } as const])
+      expect(read(show({ k: "cmp" }, pair, { data: blind })).join("\n")).not.toMatch(/no game code/i)
+    expect(read(show({ k: "cmp" }, { change: 18 }, { data: blind }))).toContain(
+      "The config doesn’t say which files are the game’s code (game_code), so this can’t tell whether it changed.",
+    )
+  })
+
   it("show what went in, one by one and together", () => {
     const all = read(show({ k: "cmp" }, { since: true }))
     expect(all.slice(0, 2)).toEqual(["Since 20 January", "2 changes went in. They touch 1 of 9 mechanics."])
@@ -221,6 +251,7 @@ describe("the panels", () => {
 
 describe("the words", () => {
   it("read as a person would write them", () => {
+    expect(["switch", "crisis", "ability", "key", "worksite"].map(plural)).toEqual(["switches", "crises", "abilities", "keys", "worksites"])
     expect([listed([]), listed(["a"]), listed(["a", "b", "c"])]).toEqual(["", "a", "a, b and c"])
     expect(digits(1234567)).toBe("1\u00a0234\u00a0567")
     expect(plain("a [b](c) **d** `e`")).toBe("a b d e")
