@@ -296,8 +296,9 @@ function question(s: Shown, c: Change, a: Answer): Group | false {
   const { talk, writing } = speechOf(s)
   if (!isAsked(c, a, talk.remarks) || c.answers!.agreed !== undefined) return false
   const ask = a.ask!.words
+  const id = `question ${c.answers!.comments.indexOf(a)}`
   const mine = waitingOn(s.P, talk.remarks, c, a, "ask")
-  if (mine?.sent !== undefined) return { look: "own", title: ask, said: [{ lead: "Your answer is with the agent", words: mine.words }] }
+  if (mine?.sent !== undefined) return { id, look: "own", title: ask, said: [{ lead: "Your answer is with the agent", words: mine.words }] }
   const to: Target = {
     ...(a.note !== undefined ? { note: a.note, name: a.title } : {}),
     pull: c.number,
@@ -308,6 +309,7 @@ function question(s: Shown, c: Change, a: Answer): Group | false {
   const isOpen = a.ask!.options.length === 0 || writing.has(key) || !!talk.begun[key]
   const isOther = !!mine && !a.ask!.options.includes(mine.words)
   return {
+    id,
     look: "own",
     title: ask,
     acts: [
