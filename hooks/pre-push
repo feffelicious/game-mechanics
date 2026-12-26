@@ -1,0 +1,9 @@
+#!/bin/sh
+# Before a push: do the files in docs/mechanics still agree with the code? The check itself is in the game-mechanics
+# package. This only finds it, and never stops a push because something is not installed.
+tool=node_modules/game-mechanics/bin/mechanics.js
+if [ ! -f "$tool" ] || ! command -v node >/dev/null 2>&1; then
+  echo "mechanics: not checked, run npm install first." >&2
+  exit 0
+fi
+exec node "$tool" pre-push

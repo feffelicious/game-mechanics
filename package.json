@@ -1,0 +1,21 @@
+{
+  "name": "game-mechanics",
+  "version": "1.0.0",
+  "description": "Keeps track of what a game has and what is planned, next to its code: a check, and a map to look at.",
+  "private": true,
+  "type": "module",
+  "bin": { "mechanics": "bin/mechanics.js" },
+  "files": ["bin", "hooks", "src", "!src/**/*.test.ts", "!src/**/*.fixture.ts"],
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "happy-dom": "21.0.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

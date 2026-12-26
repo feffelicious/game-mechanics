@@ -1,1 +1,219 @@
-# game-mechanics
+# Game mechanics
+
+Keeps track of what a game has and what is planned, in short files next to its code. Agents keep the files while they
+work. A check notices when the files and the code disagree, and a map shows the whole game: what is live, what each thing
+needs, and what an open pull request would change.
+
+It knows nothing about any particular game, and works for one in any language. What is particular to yours is in one
+config file.
+
+- **You run a project that uses this:** read [Working with it](#working-with-it) and [The map](#the-map).
+- **You are changing such a game, as an agent or by hand:** read [A mechanic's file](#a-mechanics-file) and
+  [In every change](#in-every-change).
+- **You want it in a project:** read [Setting it up](#setting-it-up).
+
+## Working with it
+
+You decide what a mechanic should be and what comes next. Agents keep the files.
+
+| When you want to | Do this |
+|---|---|
+| See what the game has | `npm run mechanics:map` |
+| Keep an idea | Tell an agent: "Add this as an idea in the mechanics: …". It takes a few lines and no plan |
+| Choose what is next | Reorder `docs/mechanics/roadmap.md`. The order is yours: agents don't change it unasked |
+| Agree a design | Tell an agent which plan you agree to. It writes the day as `agreed` in the mechanic's file |
+| Start work | Name the mechanic: "Build the next part of `wall-climb`". Its file leads to the plan, the code and what it depends on |
+| See what a pull request would do to the game | `npm run mechanics:map`, then **Changes** |
+| Note what you found while playing | Tell an agent: "Add to `wall-climb` what we saw when playing: …" |
+| Drop something | Say so and why. Its state becomes `cut` and the reason stays, so nobody proposes it again without knowing it |
+
+Two habits keep it worth reading. Read what changes in these files, since no script can tell whether a sentence is true.
+And keep the files few and short: at most 50 or 60 of them, each read in under a minute.
+
+## The map
+
+`npm run mechanics:map` fetches the main branch and the open pull requests, makes one page of them and opens it in the
+browser. With many open, that can take half a minute. The page only shows things: everything on it comes from the files,
+the code, git and GitHub, so there is nothing to arrange or keep up to date by hand. It is a file inside `.git`, so it is
+never checked in. Run the command again for a new one.
+
+- **Each row is an area, and what a mechanic needs is always to its left.** Its look says its state, as the key above the
+  map shows. A black corner means known gaps. Choose a mechanic to see what it needs and what relies on it.
+- **Changes** lists the open pull requests by what players will notice. Choose one, and the map shows the game with it in:
+  blue is what it changes, and an outline is what relies on that. **Before** and **After** go between the two.
+- **Compare** shows what went in since you last opened the map, or in the last week the first time.
+- **A yellow "!"** is the one to look at: the mechanic's code changed and its file didn't. Often that is right. Sometimes
+  the description is no longer true.
+
+The panel keeps apart what the author states, what was found in the code, what is only worked out from that, and what
+can't be known. Lines in a file that several mechanics share are split between them, so a file that holds the rules of
+half the game says little about which of them a change touches. A pull request that conflicts with the game is shown by
+what its author changed, and the page says so.
+
+It always shows the main branch and never the files you are working on. It needs git 2.38 or newer, and `gh` signed in
+for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
+makes the page, and `-- --out <file>` puts it somewhere else.
+
+## A mechanic's file
+
+One file in `docs/mechanics` for each thing in the game that a player would name. This is the only place its state is
+written. The file's name is its id.
+
+```
+---
+name: Wall climb
+area: moves
+state: off
+agreed: 2026-01-31
+depends_on: [jump]
+plans: [1-climb.md]
+code:
+  - src/climb.gd
+owns:
+  abilities: [CLIMB]
+  switches: [climbing]
+---
+
+What players get, in two or three plain sentences.
+
+## Known gaps
+
+- You can climb through a ceiling.
+```
+
+`name`, `area`, `state` and the text are required, the rest only when there is something to say. A list stands on one line,
+like `[a, b]`, or has each thing on a line of its own after `- `; those under `owns` stay on one line. The areas and what
+can be owned are in `docs/mechanics/config.json`.
+
+| State | Means |
+|---|---|
+| `idea` | Worth keeping. No plan |
+| `planned` | There is a plan, or a clear list of what to build. `agreed` is the day the owner agreed the design |
+| `building` | Part of it is merged, and players don't have it yet |
+| `off` | The code is there, and it is switched off or nothing offers it |
+| `live` | Players have it |
+| `cut` | Taken out, or decided against. Kept so that nobody proposes it again without knowing why |
+
+**`depends_on` is what it can't be without,** and not everything that affects it. It can't go in a circle. A game's
+economy does, so leave out the way back: bread needs a mill, and the miller eats bread, but the mill comes first.
+
+**`code`** holds the files and folders this mechanic is made of, so that a change's files lead to the mechanics it touches.
+Two mechanics may name the same file. Code that serves many of them belongs to none and stands under `shared` in the
+config, with a few words on what it is.
+
+Below the text, use **Where it stands** or **What is left** for something unfinished, **Known gaps** for something live,
+and **What playing showed** for what you learned by trying it. Numbers, rules and long reasons belong in the design
+documents and the plans: link to them.
+
+## In every change
+
+Before you start, read the file of the mechanic you are changing and of those it depends on. Then:
+
+- **A mechanic changed for players, or its state changed:** update its file in the same change.
+- **Something new that the config lists under `owned`,** such as an ability: add it to the `owns` of one mechanic.
+- **A new plan:** name it in a mechanic's `plans`, and give the plan no `Status` line. A plan for something new needs a new
+  file, with the state `planned`, and a place on the roadmap.
+- **The roadmap's order is the owner's.** Add what is new at the end, take out what is finished, and move nothing else.
+- **When parts of a mechanic are in different states,** split it.
+
+When the project works with pull requests, begin each with the heading `## What changes for players`: what they will see,
+be able to do or lose, in the words you would use to them. If they will notice nothing, it says "Nothing" and what the
+change is for. The map sorts the open changes by it.
+
+## What the check catches
+
+`npm run mechanics` lists every mechanic by area, and fails when:
+
+- something the config lists under `owned` belongs to no mechanic, or to two
+- a mechanic is `live` with a switch of its own off, or anything but `live` with all of them on
+- something live depends on something that isn't, or mechanics depend on each other in a circle
+- a file, link, plan or piece of code that is named is not there
+- a plan belongs to no mechanic, or has a `Status` line
+- something planned, being built or switched off is missing from the roadmap
+
+It can't tell whether the words are true. `-- --state planned,off` shows only those states.
+
+Two things get a note and never fail: game code that belongs to no mechanic and isn't shared, and a push that changes game
+code and no mechanic. Most of those alter nothing a player would describe differently, so don't edit a file only to quiet
+the note.
+
+## Setting it up
+
+It needs Node 22.18 or newer, also when the game itself is not made with Node.
+
+1. Write `allow-git=root` in a file named `.npmrc` beside your `package.json`, or npm 12 refuses to install from GitHub.
+   Then:
+
+   ```
+   npm install --save-dev github:feffelicious/game-mechanics#v1.0.0
+   ```
+
+2. Add the commands to `package.json`:
+
+   ```json
+   "mechanics": "mechanics",
+   "mechanics:map": "mechanics map"
+   ```
+
+3. Make `docs/mechanics/config.json`. This one is for a platformer written in Godot:
+
+   ```json
+   {
+     "title": "Hopper",
+     "areas": { "moves": "Moves", "foes": "Foes" },
+     "plans": { "folder": "docs/plans", "ignore": ["template.md"] },
+     "roadmap": "docs/mechanics/roadmap.md",
+     "game_code": "^src/",
+     "owned": {
+       "abilities": {
+         "what": "ability",
+         "from": [{ "file": "src/player.gd", "pattern": "^const ABILITY_(\\w+)" }]
+       },
+       "switches": {
+         "what": "switch",
+         "from": [{ "file": "src/flags.gd", "pattern": "^var (\\w+) := (?<value>true|false)" }]
+       }
+     }
+   }
+   ```
+
+4. Write a file for each mechanic, and the roadmap. An agent can draft them from the code; you check the states.
+5. Run `npm run mechanics`. It says what is missing.
+6. Tell your agents in `AGENTS.md` or `CLAUDE.md` to read `docs/mechanics` before a change and to follow
+   [In every change](#in-every-change). Without that the files go stale.
+
+| In the config | Means |
+|---|---|
+| `title`, `areas` | Required. The project's name, and the headings the mechanics are listed under, in order |
+| `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state |
+| `plans` | The folder where each plan must belong to a mechanic, and the files in it that aren't plans |
+| `roadmap` | The file that must list what is planned, being built or switched off |
+| `game_code` | A pattern for the paths players meet, without tests |
+| `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, game code that is neither here nor in a mechanic's `code` gets a note |
+| `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned` |
+| `unknowable` | For the map: what no file can tell once certain files change, such as how a model behaves with new instructions. `say` is the sentence and `paths` the files or folders |
+
+Start with one or two things in `owned`, the lists you would be annoyed to find something missing from. They are what
+keeps the files honest.
+
+### While you are still prototyping
+
+Leave out `code`, `game_code`, `shared` and the check before a push. They slow you down while whole files are rewritten,
+and say little while the rules of many mechanics share one file. The files, their states, what they need and the roadmap
+are worth it from the first day. Add the rest when you mean to keep the code.
+
+### Checking before a push
+
+Copy [hooks](hooks) to `.githooks` in your project and let `npm install` turn them on, with
+`"prepare": "node .githooks/install.mjs"` in `package.json`. A push that would send a contradiction then stops, and says
+what to fix. It reads the commit that is pushed, so a fix has to be committed to count.
+
+### A newer version
+
+Install it again with the new number, for example `#v1.1.0`. Nothing changes in your project until you do.
+
+## Changing this tool
+
+`npm install`, then `npm run check`. [AGENTS.md](AGENTS.md) has the rules.
+
+The page is set in [Archivo](src/page/archivo-OFL.txt), under the SIL Open Font License.

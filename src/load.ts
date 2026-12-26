@@ -1,0 +1,57 @@
+import { check, type Loaded } from "./check.ts"
+import type { Files } from "./files.ts"
+import { parseMechanic } from "./parse.ts"
+import type { Config, Found, Mechanic, Problem, Source } from "./types.ts"
+
+export const CONFIG = "config.json"
+/** Files in the mechanics' folder that are not mechanics. The roadmap is named by the config. */
+const NOT_MECHANICS = ["README.md"]
+
+export function findIn(text: string, source: Source): Found[] {
+  // On Windows git may check files out with \r\n, and a pattern is written for \n.
+  return [...text.replaceAll("\r\n", "\n").matchAll(new RegExp(source.pattern, "gm"))].map((m) => ({
+    name: m[1]!,
+    file: source.file,
+    ...(m.groups?.["value"] !== undefined ? { value: m.groups["value"] } : {}),
+  }))
+}
+
+/** Read a folder of mechanics and everything its config points at, and check them. */
+export function loadAndCheck(
+  files: Files,
+  folder: string,
+): { config: Config; mechanics: Mechanic[]; problems: Problem[]; found: Record<string, Found[]>; roadmap?: string } {
+  const read = (path: string) => files.read([path])[0]!
+  const { exists } = files
+  const config = JSON.parse(read(`${folder}/${CONFIG}`)) as Config
+
+  const problems: Problem[] = []
+  const mechanics: Mechanic[] = []
+  const ids = files
+    .list(folder)
+    .filter((f) => f.endsWith(".md") && !NOT_MECHANICS.includes(f) && `${folder}/${f}` !== config.roadmap)
+    .map((f) => f.slice(0, -3))
+  const texts = files.read(ids.map((id) => `${folder}/${id}.md`))
+  for (const [i, id] of ids.entries()) {
+    const file = `${folder}/${id}.md`
+    const parsed = parseMechanic(id, texts[i]!)
+    problems.push(...parsed.problems.map((say) => ({ file, say })))
+    if (parsed.mechanic) mechanics.push(parsed.mechanic)
+  }
+
+  const found: Loaded["found"] = {}
+  for (const [group, { from }] of Object.entries(config.owned)) {
+    found[group] = from.flatMap((s) => (exists(s.file) ? findIn(read(s.file), s) : []))
+  }
+  const plans: Record<string, string> = {}
+  if (config.plans && !exists(config.plans.folder)) {
+    problems.push({ file: config.plans.folder, say: "is not there." })
+  } else if (config.plans) {
+    const { folder: from } = config.plans
+    const written = files.list(from).filter((f) => f.endsWith(".md"))
+    for (const [i, text] of files.read(written.map((f) => `${from}/${f}`)).entries()) plans[written[i]!] = text
+  }
+  const roadmap = config.roadmap !== undefined && exists(config.roadmap) ? read(config.roadmap) : undefined
+  problems.push(...check({ config, folder, mechanics, found, plans, exists, ...(roadmap !== undefined ? { roadmap } : {}) }))
+  return { config, mechanics, problems, found, ...(roadmap !== undefined ? { roadmap } : {}) }
+}
