@@ -1,7 +1,10 @@
 /** The game as the wall shows it: every mechanic of a version, and what is tied to what. Pure, no page. */
 import type { Compared, Mech, Overview } from "../overview/types.ts"
 
-/** A mechanic on the wall. `gone`: not in the version shown, but its place is kept so that nothing moves. */
+/**
+ * A mechanic on the wall. `gone`: not in the version shown, but its place is kept so that nothing moves. It then needs
+ * nothing: what it needs in the other version is in `placed`.
+ */
 export type Tile = Mech & { gone?: "out" | "yet" }
 
 export type Layout = {
@@ -36,7 +39,7 @@ export function layOut(P: Overview, D?: Compared, after = true): Layout {
   const from = D ? side(P, D.before) : P.mechanics
   const [here, there] = after ? [to, from] : [from, to]
   for (const id of Object.keys({ ...P.mechanics, ...from, ...to }))
-    M[id] = here[id] ?? { ...(there[id] ?? P.mechanics[id])!, gone: after && there[id] ? "out" : "yet" }
+    M[id] = here[id] ?? { ...(there[id] ?? P.mechanics[id])!, needs: [], gone: after && there[id] ? "out" : "yet" }
 
   const all = Object.keys(M)
   // Both sides stand where they stand afterwards, so nothing moves when a reader goes between them.
@@ -53,7 +56,7 @@ export function layOut(P: Overview, D?: Compared, after = true): Layout {
     for (const id of ids) for (const need of needs(id)) if (need !== id) out[need]?.push(id)
     return out
   }
-  const ever = (id: string) => inOrder([...(from[id]?.needs ?? []), ...(to[id]?.needs ?? []), ...M[id]!.needs].filter((n) => n !== id))
+  const ever = (id: string) => inOrder([...(from[id]?.needs ?? []), ...(to[id]?.needs ?? [])].filter((n) => n !== id))
   const everUsed = users(ever)
   return {
     M,

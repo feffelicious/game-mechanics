@@ -16,6 +16,7 @@ import {
   shareOf,
   stepOf,
   tagOf,
+  whereabouts,
   type Act,
   type Deed,
   type Field,
@@ -32,6 +33,7 @@ import { fatesOf, storeOf, type Remark, type Talk } from "./talk.ts"
 import {
   boardOf,
   heldOf,
+  isLegible,
   isPhone,
   linesThatFit,
   linksOf,
@@ -185,13 +187,15 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   }
 
   function set(next: Partial<Look & Pick<Page, "past">>) {
-    const was = page.view
+    const [was, pair] = [page.view, page.pair]
     const shape = () => JSON.stringify([held(), listed(), page.pair])
     const before = shape()
     if (was.k === "wall") wallAt = scrollY
     Object.assign(page, next, { all: false })
     if (was !== page.view) Object.assign(page, { fold: undefined, fan: undefined, ring: undefined, over: undefined, copied: undefined })
     if (before !== shape()) fly()
+    // Whoever reads only the new text does so for all of one comparison, and starts the next with what changed.
+    if (!samePair(pair, page.pair)) page.clean = false
     try {
       history.replaceState(null, "", hashOf(page) || location.pathname + location.search)
     } catch {
@@ -229,7 +233,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const to =
       page.view.k === "mech"
         ? one("#head")
-        : was.k === "mech" && isShown(note)
+        : was.k === "mech" && isShown(note) && (lost || !at.closest(".top"))
           ? note
           : !lost
             ? undefined
@@ -450,6 +454,11 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
   }
   const isFree = () => held() === undefined && !phone()
+  /** Whether the notes are too small to hold their names, and only show their colours. */
+  const isFar = () => {
+    const b = isFree() && page.z < 1 ? wall().at[layout().ids[0]!] : undefined
+    return !!b && !isLegible(b.w * page.z, b.h * page.z)
+  }
   const noteAt = (e: Event) => (e.target as Element).closest?.<HTMLElement>(".n[data-id]")?.dataset["id"]
   const board = {
     onwheel: (e: WheelEvent) => {
@@ -504,8 +513,15 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   }
   function onFocus(e: FocusEvent) {
     const id = noteAt(e)
-    if (e.type === "focusout") return id !== undefined ? point(undefined) : undefined
     const row = (e.target as Element).closest<HTMLElement>("[data-m]")
+    if (e.type === "focusout") {
+      if (id !== undefined) point(undefined)
+      if (row && page.ring !== undefined && !(e.relatedTarget as Element | null)?.closest("[data-m]")) {
+        page.ring = undefined
+        draw()
+      }
+      return
+    }
     if (row && row.dataset["m"] !== page.ring) {
       page.ring = row.dataset["m"]
       return draw()
@@ -632,7 +648,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       sel !== undefined && "picked",
       listed() && "listed",
       page.dragged && "drag",
-      isWall && NAME_SIZE * page.z < SMALLEST - 0.1 && "far",
+      isFar() && "far",
+      isWall && page.z < 1 && (wall().at[g.ids[0]!]?.h ?? 0) * page.z < 45 && "tight",
       isWall && page.z >= 1.55 && "close",
     ]
     return h(
@@ -651,7 +668,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const tone = inGame ? "" : c ? " on" : " past"
     const search_ = (e: Event) => {
       const q = (e.target as HTMLInputElement).value
-      start_({ q, view: { k: q.trim().length > 1 ? "results" : page.pair ? "cmp" : "wall" } })
+      if (q.trim().length > 1) return start_({ q, view: { k: "results" } })
+      // One letter finds nothing yet, so what is shown stays, until there were results to put away.
+      if (page.view.k === "results" && !page.lit) return start_({ q, view: { k: page.pair ? "cmp" : "wall" } })
+      set({ q })
     }
     const half = (isAfter: boolean, small: string, name: string) =>
       h(
@@ -780,7 +800,6 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const { g } = s
     const spots: Wall | Held = sel === undefined ? wall() : around(sel)
     const isPicked = "card" in spots
-    const isFar = !isPicked && !phone() && NAME_SIZE * page.z < SMALLEST - 0.1
     const lines = { all: "", one: "", two: "", hot: "" }
     if (page.calm && !phone() && page.fan === undefined) {
       const isHot = (l: { from: string; to: string }) => page.over !== undefined && (l.from === page.over || l.to === page.over)
@@ -822,7 +841,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                 {
                   key: `area ${a.area}`,
                   class: "hd",
-                  style: `left:${a.x}px;top:${a.y}px;font-size:${isFar ? Math.min(30, 17 / z) : z > 1 ? Math.max(8, 15 / z) : 15}px`,
+                  style: `left:${a.x}px;top:${a.y}px;max-width:${a.w}px;font-size:${isFar() ? Math.min(30, 17 / z) : z > 1 ? Math.max(8, 15 / z) : phone() ? 15 : Math.max(15, SMALLEST / z)}px`,
                 },
                 nameOf(a.area),
               ),
@@ -876,7 +895,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       const isOut = b.k === "pile" || b.k === "sel"
       const part = on && mark && mark !== "may" ? shareOf(D, id) : undefined
       const isLoose = !isTied(id)
-      const tag = isLoose ? (after ? "No longer" : "Not yet") : tagOf(s, id)
+      const tag = isLoose && !m.gone ? (after ? "No longer" : "Not yet") : tagOf(s, id)
       const still = on && !m.gone && D.still.includes(id)
       const isMute = !m.gone && (found && found.size > 0 ? !found.has(id) : on ? !mark || mark === "may" : false)
       const number = numbers.get(id)
@@ -885,7 +904,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         `n k-${b.k}`,
         paintOf(P, m.area),
         m.gone ? "none" : lookOf(m),
-        isMute && "mute",
+        isMute && b.k !== "sel" && "mute",
         mark === "may" && "may",
         page.ring === id || ringed.has(id) ? "ring" : "",
         page.over === id && "up",
@@ -923,7 +942,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             ? 5
             : isClose
               ? 2
-              : linesThatFit(b.h)
+              : linesThatFit(b.h * Math.min(1, z))
           : b.k === "one"
             ? Math.min(3, Math.max(1, Math.floor((b.h - 1) / 15)))
             : 2
@@ -996,10 +1015,12 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function ways(id: string, { card: b }: Held): Drawn {
     const before = trail()
     const from = page.past.length - before.length
+    const toList = (page.past[from - 1]?.view.k ?? (page.pair ? "cmp" : "wall")) !== "wall"
     return h(
       "nav",
       { class: "trail", "aria-label": "Notes you picked up", style: phone() ? undefined : `max-width:${b.x - 44}px` },
-      h("button", { type: "button", onclick: () => backTo(from - 1) }, "← Whole wall"),
+      // On a phone a list takes the wall's place, and then that is where this leads.
+      h("button", { type: "button", onclick: () => backTo(from - 1) }, phone() && toList ? "← Back" : "← Whole wall"),
       before
         .map((l, k) => [l.view.k === "mech" ? (layout().M[l.view.id]?.name ?? l.view.id) : "", from + k] as const)
         .slice(-3)
@@ -1013,13 +1034,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const all = D ? changedIn(layout(true), D) : []
     if (all.length === 0) return false
     const at = all.indexOf(id)
-    const turn = (by: number) => () => {
+    const turn = (by: number) => (e: Event) => {
       const to = all[at < 0 ? (by > 0 ? 0 : all.length - 1) : (at + by + all.length) % all.length]!
-      const button = document.activeElement as HTMLElement | null
+      // Not what has the focus: Safari gives a button none when it is clicked.
+      const button = e.currentTarget as HTMLElement
       page.at = to
       if (to !== id) set({ view: { k: "mech", id: to } })
       // Whoever goes through them presses the same arrow again.
-      button?.focus({ preventScroll: true })
+      button.focus({ preventScroll: true })
     }
     return h(
       "div",
@@ -1074,11 +1096,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           ]
             .filter(Boolean)
             .join(" ")
-    const says = m.gone
-      ? m.gone === "out"
-        ? "It is still there in Before."
-        : "It came later."
-      : firstSentence(m.text[0] ?? m.points[0] ?? "")
+    const says = m.gone ? whereabouts(s, id) : firstSentence(m.text[0] ?? m.points[0] ?? "")
     const gaps = hasGap(m) && !m.gone ? missing(m).reduce((n, p) => n + p.text.length + p.points.length, 0) : 0
     return h(
       "div",
@@ -1087,8 +1105,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       h("span", { class: "note" }, `${m.gone ? tag : LITS[m.state][0]}, in ${nameOf(m.area)}`),
       what !== "" && h("p", { class: "b" }, what),
       says !== "" && h("p", {}, says),
-      h("p", {}, h("strong", {}, "Needs"), ` ${names(m.needs.filter((n) => s.g.M[n]))}`),
-      h("p", {}, h("strong", {}, "Relied on by"), ` ${names(s.g.rev[id]!)}`),
+      !m.gone && h("p", {}, h("strong", {}, "Needs"), ` ${names(m.needs.filter((n) => s.g.M[n]))}`),
+      !m.gone && h("p", {}, h("strong", {}, "Relied on by"), ` ${names(s.g.rev[id]!)}`),
       gaps > 0 && h("p", {}, gaps === 1 ? "One known gap" : `${gaps} known gaps`),
     )
   }
@@ -1212,7 +1230,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   // ── The lists, and the words on a card ────────────────────────────────────────────────────────────────────────────
   function list(s: Shown): Drawn {
     const p = panelWith(s, page.view, today())
-    const isDeep = page.past.some((l) => l.view.k !== "wall" && l.view.k !== "mech")
+    const isDeep = page.past.some((l) => l.view.k !== "wall")
     const ring = (e: Event) => {
       const id = (e.target as Element).closest<HTMLElement>("[data-m]")?.dataset["m"]
       if (id === page.ring) return
