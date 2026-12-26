@@ -132,12 +132,19 @@ change is for. The map sorts the open changes by it.
 - a plan belongs to no mechanic, or has a `Status` line
 - something planned, being built or switched off is missing from the roadmap
 - something live, switched off or being built names no code, once the config has `shared`
+- a pattern under `owned` or `numbers` finds nothing, because the code moved or the pattern is wrong
 
 It can't tell whether the words are true. `-- --state planned,off` shows only those states.
 
-Two things get a note and never fail: game code that belongs to no mechanic and isn't shared, and a push that changes game
-code and no mechanic. Most of those alter nothing a player would describe differently, so don't edit a file only to quiet
-the note.
+Three things get a note and never fail:
+
+- **Game code that belongs to no mechanic** and isn't shared.
+- **A push that changes the game and no mechanic.** Where the config has `numbers` or `unknowable`, only a push that changes
+  one of those, since nothing else here can judge them. It names the numbers, as in `JUMP_HEIGHT: 3 → 4`, and the closest
+  mechanics. Without either, every push that changes game code. Most alter nothing a player would describe differently, so
+  don't edit a file only to quiet the note.
+- **What was already wrong before the branch began,** when it is pushed. Merging on GitHub runs no hook, so a contradiction
+  can get into the main branch, and those who build on it aren't stopped for it.
 
 ## Setting it up
 
@@ -187,16 +194,28 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 | In the config | Means |
 |---|---|
 | `title`, `areas` | Required. The project's name, and the headings the mechanics are listed under, in order |
-| `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state. Optional `after` and `before` patterns limit the search to one part of the file, such as a single enum or list |
+| `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state. `after` and `before` limit it to [one part of the file](#one-list-in-a-file-with-more) |
 | `plans` | The folder where each plan must belong to a mechanic, and the files in it that aren't plans |
 | `roadmap` | The file that must list what is planned, being built or switched off |
 | `game_code` | A pattern for the paths players meet, without tests. It tells a change to the game from one to its documents |
 | `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, what is built must name its `code`, and game code that is neither there nor here gets a note |
-| `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` (and optional `after` / `before`) finds a name and a `value`, as in `owned` |
-| `unknowable` | For the map: what no file can tell once certain files change, such as how a model behaves with new instructions. `say` is the sentence and `paths` the files or folders |
+| `numbers` | Where the game's numbers are, so that the map and the note before a push can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned`, and `after` and `before` work the same |
+| `unknowable` | What no file can tell once certain files change, such as how a model behaves with new instructions. The map and the note before a push say it. `say` is the sentence and `paths` the files or folders |
 
 Start with one or two things in `owned`, the lists you would be annoyed to find something missing from. They are what
 keeps the files honest.
+
+### One list in a file with more
+
+When a file holds several lists that look alike, say where yours is:
+
+```json
+{ "file": "src/types.gd", "after": "^enum Ability \\{$", "before": "^\\}", "pattern": "^  (\\w+)," }
+```
+
+Only what stands between the two is searched: from the end of the first match of `after`, to the first match of `before`
+that follows. Either can be left out. When one matches nothing, nothing is found and the check says which. Let `after`
+reach the end of its line, or `^` also matches in the middle of that line, where `after` ended.
 
 ### While you are still prototyping
 
@@ -208,8 +227,9 @@ you mean to keep the code.
 ### Checking before a push
 
 Copy [hooks](hooks) to `.githooks` in your project and let `npm install` turn them on, with
-`"prepare": "node .githooks/install.mjs"` in `package.json`. A push that would send a contradiction then stops, and says
-what to fix. It reads the commit that is pushed, so a fix has to be committed to count.
+`"prepare": "node .githooks/install.mjs"` in `package.json`. A push that would add a contradiction then stops, and says
+what to fix. It reads the commit that is pushed, so a fix has to be committed to count. What was wrong before the branch
+began only gets a note.
 
 ### A newer version
 

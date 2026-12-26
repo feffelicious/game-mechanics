@@ -3,6 +3,7 @@ import { holds, inCommit, type Files } from "../files.ts"
 import { CONFIG, findIn, loadAndCheck } from "../load.ts"
 import { parseMechanic } from "../parse.ts"
 import type { Config, Found, Mechanic, Source } from "../types.ts"
+import { valuesOf } from "../values.ts"
 import { compare, type Side } from "./compare.ts"
 import { mechOf, noticeOf, roadmapOf, saysOf } from "./describe.ts"
 import type { Pull, Repo } from "./repo.ts"
@@ -39,17 +40,6 @@ export function collect(asked: Asked): Overview {
   const { repo, folder, say = () => {} } = asked
   const kept = new Map<string, Version>()
 
-  const valuesOf = (files: Files, config: Config, found: Record<string, Found[]>): Side["values"] => {
-    const out: Side["values"] = new Map()
-    const put = (what: string, f: Found) => {
-      if (!out.has(f.name)) out.set(f.name, { what, ...(f.value !== undefined ? { value: f.value.replace(/\s+/g, " ") } : {}) })
-    }
-    // The switches first, so that one that also stands among the numbers is a switch.
-    for (const [group, { what }] of Object.entries(config.owned)) for (const f of found[group] ?? []) put(what, f)
-    for (const s of config.numbers ?? [])
-      if (files.exists(s.file)) for (const f of findIn(files.read([s.file])[0]!, s)) put("game number", f)
-    return out
-  }
   const mechsOf = (raw: Mechanic[], config: Config, found: Record<string, Found[]>): Record<string, Mech> => {
     const ids = new Set(raw.map((m) => m.id))
     const groups = Object.entries(config.owned)

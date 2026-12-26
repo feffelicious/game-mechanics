@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { inCommit, onDisk } from "./files.ts"
 import { findIn, loadAndCheck } from "./load.ts"
 import { parseMechanic } from "./parse.ts"
+import type { Value } from "./overview/types.ts"
 import { unowned, untouched } from "./since.ts"
+import { NUMBER } from "./values.ts"
 
 const FILES: Record<string, string> = {
   "docs/mechanics/config.json": JSON.stringify({
@@ -46,6 +48,12 @@ const change = (path: string, from: string, to: string) => {
 /** The config with these files under `shared`. */
 const shared = (...paths: string[]) =>
   JSON.stringify({ ...JSON.parse(FILES["docs/mechanics/config.json"]!), shared: { "What every level needs": paths } })
+/** Change the project's config. */
+const configure = (alter: (config: any) => void) => {
+  const config = JSON.parse(FILES["docs/mechanics/config.json"]!)
+  alter(config)
+  put("docs/mechanics/config.json", JSON.stringify(config))
+}
 const problems = () => loadAndCheck(onDisk(root), "docs/mechanics").problems.map((p) => `${p.file}: ${p.say}`)
 
 beforeEach(() => {
@@ -125,6 +133,21 @@ describe("a project whose files agree with its code", () => {
     expect(problems()).toEqual(['src/types.gd: the ability "DASH" belongs to no mechanic. Add it to "owns" in a file in docs/mechanics.'])
   })
 
+  it("says which part is not there, also when another part of the file is", () => {
+    put("src/types.gd", "enum Ability {\n  JUMP,\n  CLIMB,\n}\n\nenum Foe {\n  SLIME,\n}\n")
+    const inEnum = (after: string, before = "^\\}") =>
+      configure((c) => {
+        const abilities = { file: "src/types.gd", after: "^enum Ability \\{", before: "^\\}", pattern: "^  (\\w+)," }
+        c.owned.abilities.from = [abilities, { ...abilities, after, before }]
+      })
+    inEnum("^enum Foes \\{")
+    expect(problems()).toEqual(['src/types.gd: no ability found: the config\'s "after" matches nothing. Has it moved?'])
+    inEnum("^enum Foe \\{", "^end$")
+    expect(problems()).toEqual(['src/types.gd: no ability found: the config\'s "before" matches nothing. Has it moved?'])
+    inEnum("^enum Foe \\{")
+    expect(problems()).toEqual(['src/types.gd: the ability "SLIME" belongs to no mechanic. Add it to "owns" in a file in docs/mechanics.'])
+  })
+
   it("reads files with Windows line endings, and a list with a line for each thing", () => {
     const listed = FILES["docs/mechanics/jump.md"]!.replace("[src/player.gd]", "\n  - src/player.gd\n  - src/flags.gd")
     for (const text of [listed, listed.replaceAll("\n", "\r\n")]) {
@@ -173,6 +196,21 @@ describe("what the check catches", () => {
       'owns "skills", which the config does not know',
     ],
     ["a pattern that finds nothing", () => put("src/flags.gd", ""), "src/flags.gd: no flag found with the config's pattern"],
+    [
+      "a pattern that finds nothing in a file where another does",
+      () => configure((c) => c.owned.abilities.from.push({ file: "src/player.gd", pattern: "^const SKILL_(\\w+)" })),
+      "src/player.gd: no ability found with the config's pattern",
+    ],
+    [
+      "a pattern for numbers that finds nothing",
+      () => configure((c) => (c.numbers = [{ file: "src/player.gd", pattern: "^let (\\w+) = (?<value>\\d+)" }])),
+      "src/player.gd: no number found with the config's pattern",
+    ],
+    [
+      "numbers whose file is gone",
+      () => configure((c) => (c.numbers = [{ file: "src/numbers.gd", pattern: "^const (\\w+) = (?<value>\\d+)" }])),
+      "src/numbers.gd: no number found with the config's pattern",
+    ],
     [
       "live with its switch off",
       () => change("src/flags.gd", "double_jump := true", "double_jump := false"),
@@ -342,6 +380,56 @@ describe("the note for a change that leaves every mechanic alone", () => {
     expect(note("README.md", "src/player_test.gd")).toBeUndefined()
     expect(untouched({ ...config, game_code: undefined }, "docs/mechanics", mechanics, ["src/player.gd"])).toBeUndefined()
   })
+
+  describe("in a project that says where its numbers are, or what no file can tell", () => {
+    const pointed = {
+      ...config,
+      numbers: [{ file: "src/numbers.gd", pattern: "^const (\\w+) = (?<value>.+)$" }],
+      unknowable: [{ say: "How a jump feels.", paths: ["src/feel"] }],
+    }
+    const number = (name: string, was?: string, is?: string): Value => ({
+      name,
+      what: NUMBER,
+      how: was === undefined ? "new" : is === undefined ? "gone" : "changed",
+      ...(was !== undefined ? { was } : {}),
+      ...(is !== undefined ? { is } : {}),
+    })
+    const about = (changed: string[], ...values: Value[]) => untouched(pointed, "docs/mechanics", mechanics, changed, () => values)
+
+    it("names the numbers and what can't be known, and the closest mechanics", () => {
+      const long = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
+      const values = [number("JUMP", "3", "4"), number("DASH", undefined, "2"), number("SWIM", "1"), number("ICE", long, `${long} `)]
+      expect(about(["src/numbers.gd", "src/player.gd", "src/feel/air.gd"], ...values)).toBe(
+        [
+          "Note: the check can't judge these, and nothing in docs/mechanics changes with them:",
+          "  JUMP: 3 → 4",
+          "  DASH: new, 2",
+          "  SWIM: gone",
+          "  ICE: changed",
+          "  How a jump feels.",
+          "Closest: jump.",
+          "If players would notice a difference, update the mechanic's file. If not, there is nothing to do.",
+        ].join("\n"),
+      )
+      expect(about(["src/numbers.gd"], ...Array.from({ length: 11 }, (_, i) => number(`N${i}`, "1", "2")))).toContain(
+        "  N7: 1 → 2\n  and 3 more numbers\n",
+      )
+    })
+    it("says nothing of any other change to the code, or of a switch, which the check does judge", () => {
+      expect(about(["src/player.gd", "src/walls/a.gd"])).toBeUndefined()
+      expect(about(["src/numbers.gd"])).toBeUndefined()
+      expect(about(["src/numbers.gd"], { name: "climbing", what: "flag", how: "changed", was: "false", is: "true" })).toBeUndefined()
+      expect(about(["src/feel/air_test.gd"])).toBeUndefined()
+      expect(about(["src/numbers.gd", "docs/mechanics/jump.md"], number("JUMP", "3", "4"))).toBeUndefined()
+    })
+    it("reads the numbers only when their file changed", () => {
+      const read = () => {
+        throw new Error("read")
+      }
+      expect(untouched(pointed, "docs/mechanics", mechanics, ["src/player.gd"], read)).toBeUndefined()
+      expect(() => untouched(pointed, "docs/mechanics", mechanics, ["src/numbers.gd"], read)).toThrow("read")
+    })
+  })
 })
 
 describe("the note for game code nobody owns", () => {
@@ -487,6 +575,68 @@ describe("the git hook, on a real push", () => {
     expect(run("git", "ls-remote", "origin", "change").stdout).toBe("")
     commit()
     expect(run("git", "push", "origin", "change").status).toBe(0)
+  })
+
+  it("stops a branch only for what it adds, and tells what was wrong before it", () => {
+    put("docs/plans/2-swim.md", "# Swim\n")
+    commit()
+    // As a merge on GitHub does it: no hook runs there.
+    run("git", "push", "--no-verify", "origin", "change:main")
+    run("git", "checkout", "-qb", "later")
+    put("README.md", "Hop.\n")
+    commit()
+    const pushed = run("git", "push", "origin", "later")
+    expect(pushed.status).toBe(0)
+    expect(pushed.stderr).toContain(
+      "Note: 1 to fix in docs/mechanics from before this branch. Nothing here stops for it:\n  docs/plans/2-swim.md: belongs to no mechanic.",
+    )
+    expect(pushed.stderr).not.toContain("to fix:")
+
+    change("src/flags.gd", "climbing := false", "climbing := true")
+    commit()
+    const stopped = run("git", "push", "origin", "later")
+    expect(stopped.status).not.toBe(0)
+    expect(stopped.stderr).toContain("docs/mechanics: 1 to fix:\n  docs/mechanics/climb.md: is off but climbing is true.\n")
+    // On its own, the command is still about everything.
+    expect(run("node", TOOL, "--quiet").stderr).toContain("docs/mechanics: 2 to fix:")
+  })
+
+  it("stops a mistake that the main branch has made as well since the branch began", () => {
+    put("docs/plans/2-swim.md", "# Swim\n")
+    commit()
+    run("git", "push", "--no-verify", "origin", "change:main")
+    run("git", "checkout", "-qb", "beside", "change~1")
+    put("docs/plans/2-swim.md", "# Swimming\n")
+    commit()
+    const stopped = run("git", "push", "origin", "beside")
+    expect(stopped.status).not.toBe(0)
+    expect(stopped.stderr).toContain("docs/mechanics: 1 to fix:\n  docs/plans/2-swim.md: belongs to no mechanic.")
+  })
+
+  it("stops for everything on a first push, when there is nothing yet to compare with", () => {
+    run("git", "push", "-q", "origin", ":main")
+    run("git", "update-ref", "-d", "refs/remotes/origin/main")
+    change("src/flags.gd", "climbing := false", "climbing := true")
+    commit()
+    const stopped = run("git", "push", "origin", "change:main")
+    expect(stopped.status).not.toBe(0)
+    expect(stopped.stderr).toContain("docs/mechanics: 1 to fix:")
+    expect(run("git", "ls-remote", "origin", "main").stdout).toBe("")
+  })
+
+  it("names the numbers a push changes, where the config says where they are", () => {
+    const numbers = [{ file: "src/player.gd", pattern: "^const (\\w+) = (?<value>.+)$" }]
+    put("docs/mechanics/config.json", JSON.stringify({ ...JSON.parse(FILES["docs/mechanics/config.json"]!), numbers }))
+    commit()
+    run("git", "push", "--no-verify", "origin", "change:main")
+    put("src/player.gd", `${FILES["src/player.gd"]}# faster\n`)
+    commit()
+    expect(run("git", "push", "origin", "change").stderr).not.toContain("Note:")
+    change("src/player.gd", "ABILITY_JUMP = 1", "ABILITY_JUMP = 5")
+    commit()
+    const pushed = run("git", "push", "origin", "change")
+    expect(pushed.status).toBe(0)
+    expect(pushed.stderr).toContain("changes with them:\n  ABILITY_JUMP: 1 → 5\nClosest: climb, jump.\n")
   })
 
   it("lets a push through whatever is unfinished beside it", () => {

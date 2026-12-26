@@ -9,6 +9,8 @@ export type Loaded = {
   mechanics: Mechanic[]
   /** By the config's groups. */
   found: Record<string, Found[]>
+  /** Each place in the config that finds nothing, what it should have found, and which of its patterns didn't match. */
+  nothing: { file: string; what: string; by: "pattern" | "after" | "before" }[]
   /** Plan file name to its text. */
   plans: Record<string, string>
   roadmap?: string
@@ -116,12 +118,11 @@ export function check(l: Loaded): Problem[] {
   const cycle = cycleIn(mechanics)
   if (cycle) out.push({ file: l.folder, say: `mechanics depend on each other in a circle: ${cycle.join(" → ")}.` })
 
-  for (const [group, { what, from }] of Object.entries(config.owned)) {
-    for (const s of from) {
-      if (!l.found[group]?.some((f) => f.file === s.file)) {
-        out.push({ file: s.file, say: `no ${what} found with the config's pattern. Has it moved?` })
-      }
-    }
+  for (const { file, what, by } of l.nothing) {
+    const how = by === "pattern" ? " with the config's pattern" : `: the config's "${by}" matches nothing`
+    out.push({ file, say: `no ${what} found${how}. Has it moved?` })
+  }
+  for (const [group, { what }] of Object.entries(config.owned)) {
     for (const f of l.found[group] ?? []) {
       const owners = mechanics.filter((m) => m.owns[group]?.includes(f.name))
       if (owners.length === 0) {

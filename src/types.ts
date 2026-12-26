@@ -36,7 +36,8 @@ export type Mechanic = {
 
 /**
  * One place to look for names in the code. The pattern's first group is the name; a group called `value` is optional.
- * Optional `after` and `before` patterns limit the search to the part of the file between them.
+ * `after` and `before` limit the search to the part of the file between them: the first match of `after`, and the first of
+ * `before` from there on.
  */
 export type Source = { file: string; pattern: string; after?: string; before?: string }
 
@@ -51,7 +52,10 @@ export type Config = {
   }
   /** An ordered list of what comes next. It links to mechanics and never repeats their state. */
   roadmap?: string
-  /** A pattern for the paths of the code players meet. A change there with no mechanic changed gets a note. */
+  /**
+   * A pattern for the paths of the code players meet. A push that changes it and no mechanic gets a note: for every such
+   * change, or only for what `numbers` and `unknowable` point out once either is there.
+   */
   game_code?: string
   /**
    * Game code that belongs to no mechanic on purpose: what it is, to its files and folders. Once this is there, game
@@ -60,9 +64,9 @@ export type Config = {
   shared?: Record<string, string[]>
   /** Things in the code that must each belong to exactly one mechanic. */
   owned: Record<string, { what: string; from: Source[] }>
-  /** For the overview: where the game's numbers are, so that it can say which ones a change alters. */
+  /** Where the game's numbers are, so that the map and the note before a push can say which ones a change alters. */
   numbers?: Source[]
-  /** For the overview: what no file can tell once something in these files or folders changes. */
+  /** What no file can tell once something in these files or folders changes. */
   unknowable?: { say: string; paths: string[] }[]
 }
 

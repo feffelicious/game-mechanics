@@ -1,7 +1,8 @@
 /** What lies between two versions of the game. No git and no disk, so each rule can be tested by itself. */
 import { holds } from "../files.ts"
 import type { Config, Problem } from "../types.ts"
-import type { Compared, Loose, Mech, Size, Stated, Value } from "./types.ts"
+import { valuesBetween, type Values } from "../values.ts"
+import type { Compared, Loose, Mech, Size, Stated } from "./types.ts"
 
 /** From this many per cent of a change's lines, a mechanic is a large part of it. */
 export const MUCH = 10
@@ -13,8 +14,7 @@ export type Side = {
   /** Whether it has mechanic files. If not, `mechanics` are today's, as far as the code shows they were there. */
   told: boolean
   mechanics: Record<string, Mech>
-  /** Names found in the code, by what the config calls them. */
-  values: Map<string, { what: string; value?: string }>
+  values: Values
   problems: Problem[]
   has: (path: string) => boolean
 }
@@ -56,23 +56,6 @@ function statedBetween(from: Record<string, Mech>, to: Record<string, Mech>): St
       if (a.state !== b.state) out.push({ id, how: "state", was: a.state, edited, ...before })
       else if (edited.length > 0) out.push({ id, how: "words", edited, ...before })
     }
-  }
-  return out
-}
-
-function valuesBetween(from: Side["values"], to: Side["values"]): Value[] {
-  const out: Value[] = []
-  for (const name of new Set([...from.keys(), ...to.keys()])) {
-    const a = from.get(name)
-    const b = to.get(name)
-    if (a && b && a.value === b.value) continue
-    out.push({
-      name,
-      what: (b ?? a)!.what,
-      how: !a ? "new" : !b ? "gone" : "changed",
-      ...(a?.value !== undefined ? { was: a.value } : {}),
-      ...(b?.value !== undefined ? { is: b.value } : {}),
-    })
   }
   return out
 }
