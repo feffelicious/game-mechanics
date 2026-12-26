@@ -4,6 +4,7 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
+import { cardField, countsOf, editKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -12,17 +13,22 @@ import {
   comparedOf,
   lookOf,
   MUCH_,
-  panelOf,
   shareOf,
   stepOf,
   tagOf,
+  type Act,
+  type Deed,
+  type Field,
   type Group,
   type Pair,
   type Panel,
+  type Parcel,
   type Row,
+  type Said,
   type Shown,
   type View,
 } from "./panels.ts"
+import { fatesOf, storeOf, type Remark, type Talk } from "./talk.ts"
 import {
   boardOf,
   heldOf,
@@ -65,6 +71,9 @@ type Page = Look & {
   /** As measured: the header, and the words on the card. */
   top: number
   tall: number
+  /** The fields for comments that were opened, and what was copied last. */
+  writing: Set<string>
+  copied?: { what: string; ok: boolean } | undefined
 }
 
 const LOOKS_KEPT = 20
@@ -75,8 +84,15 @@ const TIP = 300
 /** The size of a note's name, and the smallest that any text on the page may be. */
 const NAME_SIZE = 13
 const SMALLEST = 12
+/** The longest comment that can be typed. */
+const MOST_LETTERS = 10_000
 
-export function start() {
+/** Today, by the reader's own clock. */
+const today = (now = new Date()) =>
+  `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+
+/** @param storage where the comments are kept. The browser may refuse to hand it over, and everything works without */
+export function start(storage: () => Storage | undefined = () => localStorage) {
   const P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
   const app = document.getElementById("app")!
   const page: Page = {
@@ -93,7 +109,9 @@ export function start() {
     dragged: false,
     top: 58,
     tall: 0,
+    writing: new Set(),
   }
+  const store = storeOf(P.project, storage)
   let wallAt = 0
   let landing: ReturnType<typeof setTimeout> | undefined
   let pointing: ReturnType<typeof setTimeout> | undefined
@@ -162,7 +180,8 @@ export function start() {
       page.at = to.mech
       if (been >= 0) backTo(page.past.length - trail().length + been)
       else go({ view: { k: "mech", id: to.mech } })
-    } else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
+    } else if ("talk" in to) go({ view: { k: "talk" } })
+    else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
 
   function set(next: Partial<Look & Pick<Page, "past">>) {
@@ -171,7 +190,7 @@ export function start() {
     const before = shape()
     if (was.k === "wall") wallAt = scrollY
     Object.assign(page, next, { all: false })
-    if (was !== page.view) Object.assign(page, { fold: undefined, fan: undefined, ring: undefined, over: undefined })
+    if (was !== page.view) Object.assign(page, { fold: undefined, fan: undefined, ring: undefined, over: undefined, copied: undefined })
     if (before !== shape()) fly()
     try {
       history.replaceState(null, "", hashOf(page) || location.pathname + location.search)
@@ -219,6 +238,179 @@ export function start() {
               : one("#head")
     // Not scrolled to: it may still be flying, and the page is already where it should be.
     to?.focus({ preventScroll: true })
+  }
+
+  // ── Comments ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  /** What was begun in a field takes the place of what it changes, or becomes a comment. */
+  const settled = (talk: Talk, field: Pick<Field, "key" | "to" | "edit">, words: string) => {
+    delete talk.begun[field.key]
+    const old = field.edit !== undefined ? talk.remarks.find((o) => o.id === field.edit && o.sent === undefined) : undefined
+    if (old) return void (old.words = words)
+    const { note, name, pull, draft, ask, out } = field.to
+    const to = Object.fromEntries(Object.entries({ note, name, pull, draft, ask, out }).filter(([, v]) => v !== undefined))
+    // One answer to a question, and one wish to leave a thing out.
+    if (ask !== undefined || out !== undefined)
+      talk.remarks = talk.remarks.filter(
+        (o) => o.sent !== undefined || o.pull !== pull || o.ask !== ask || o.out !== out || o.note !== note,
+      )
+    talk.remarks.push({ ...to, id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, words } as Remark)
+    // Whoever has more to say doesn't agree yet.
+    if (draft && pull !== undefined) delete talk.agreed[pull]
+  }
+  const textOf = (what: Parcel) => parcelText(P, store.talk, what, today())
+  const fieldAt = (key: string) =>
+    [...app.querySelectorAll<HTMLTextAreaElement>("textarea")].find((t) => t.dataset["key"] === key && !t.closest(".hid"))
+  function write(key: string) {
+    const field = fieldAt(key)
+    field?.focus()
+    field?.setSelectionRange(field.value.length, field.value.length)
+  }
+  /**
+   * Draw what a press did, where it was pressed: what comes above it doesn't push it away, and when the button is gone the
+   * focus goes to what it was about.
+   */
+  function redraw(pressed?: HTMLElement) {
+    const about: HTMLElement[] = []
+    for (let el = pressed?.closest(".g"); el; el = el.previousElementSibling)
+      if ((el as HTMLElement).dataset["g"]) about.push(el as HTMLElement)
+    const marks = [pressed, ...about].filter((el) => !!el).map((el) => [el, el.getBoundingClientRect().top] as const)
+    draw()
+    const mark = marks.find(([el]) => el.isConnected)
+    if (mark) {
+      const by = mark[0].getBoundingClientRect().top - mark[1]
+      const scroller = mark[0].closest(".panel, .card")
+      if (phone()) scrollBy(0, by)
+      else if (scroller && by !== 0) scroller.scrollTop += by
+    }
+    const at = document.activeElement as HTMLElement | null
+    if (at && at !== document.body && at.isConnected) return
+    const near = about.find((el) => el.isConnected)?.querySelector<HTMLElement>("button, textarea, h3[tabindex]")
+    ;(near ?? one(".card .say textarea") ?? one("#head"))?.focus({ preventScroll: true })
+  }
+  /** The list became the next step: from its top. */
+  function anew() {
+    draw()
+    if (phone()) scrollTo(0, 0)
+    for (const el of app.querySelectorAll(".panel")) el.scrollTop = 0
+    one("#head")?.focus({ preventScroll: phone() })
+  }
+  function add(field: Field) {
+    const words = (store.talk.begun[field.key]?.words ?? field.words).trim()
+    if (words === "") return write(field.key)
+    store.change((talk) => settled(talk, field, words))
+    page.writing.delete(field.key)
+    page.copied = undefined
+    redraw(fieldAt(field.key))
+    if (field.edit !== undefined) focusSaid(field.edit)
+  }
+  const focusSaid = (id: string) =>
+    app
+      .querySelector<HTMLElement>(`:not(.hid) > .groups [data-r="${CSS.escape(id)}"] button, .panel [data-r="${CSS.escape(id)}"] button`)
+      ?.focus()
+  function type(field: Field, words: string) {
+    if (field.edit !== undefined || field.closes) page.writing.add(field.key)
+    store.change((talk) => {
+      if (words.trim() === "") delete talk.begun[field.key]
+      else talk.begun[field.key] = { ...field.to, words, ...(field.edit !== undefined ? { edit: field.edit } : {}) }
+    })
+    draw()
+  }
+  function copied(what: Parcel, ok: boolean) {
+    if (ok)
+      store.change((talk) => {
+        if ("agree" in what) talk.agreed[what.agree] ??= today()
+        else for (const r of talk.remarks) if (what.ids.includes(r.id)) r.sent ??= today()
+      })
+    page.copied = { what: parcelKey(what), ok }
+    if (ok) return anew()
+    page.fold = "task"
+    draw()
+    const text = one(".task")
+    if (!text) return
+    text.focus()
+    getSelection()?.selectAllChildren(text)
+  }
+  function copy(what: Parcel) {
+    // A change that was typed and not saved is what its writer means.
+    if ("ids" in what && what.ids.some((id) => store.talk.begun[editKey(id)]))
+      store.change((talk) => {
+        for (const id of what.ids) {
+          const begun = talk.begun[editKey(id)]
+          if (begun) settled(talk, { key: editKey(id), to: begun, edit: id }, begun.words.trim())
+          page.writing.delete(editKey(id))
+        }
+      })
+    const words = textOf(what)
+    const byHand = () => {
+      const from = document.activeElement as HTMLElement | null
+      const field = document.createElement("textarea")
+      field.value = words
+      field.style.cssText = "position:fixed;top:0;opacity:0"
+      document.body.appendChild(field)
+      field.select()
+      let ok = false
+      try {
+        ok = document.execCommand("copy")
+      } catch {
+        ok = false
+      }
+      field.remove()
+      from?.focus({ preventScroll: true })
+      copied(what, ok)
+    }
+    let asked: Promise<void> | undefined
+    try {
+      asked = navigator.clipboard?.writeText(words)
+    } catch {
+      asked = undefined
+    }
+    if (asked) asked.then(() => copied(what, true), byHand)
+    else byHand()
+  }
+  function act(deed: Deed, pressed: HTMLElement) {
+    if (deed.do === "copy") return copy(deed.what)
+    if (deed.do === "copied") return copied(deed.what, true)
+    page.copied = undefined
+    if (deed.do === "write" || deed.do === "edit") {
+      const id = "id" in deed ? deed.id : undefined
+      const key = "key" in deed ? deed.key : editKey(deed.id)
+      page.writing.add(key)
+      const r = store.talk.remarks.find((o) => o.id === id)
+      if (r) store.change((talk) => void (talk.begun[key] ??= { ...r, words: r.words, edit: r.id }))
+      draw()
+      return write(key)
+    }
+    if (deed.do === "leave") {
+      const id = store.talk.begun[deed.key]?.edit ?? (deed.key.startsWith("edit:") ? deed.key.slice(5) : undefined)
+      page.writing.delete(deed.key)
+      store.change((talk) => void delete talk.begun[deed.key])
+      redraw(pressed)
+      return id !== undefined ? focusSaid(id) : undefined
+    }
+    if (deed.do === "say") {
+      const { to, words } = deed
+      const was = store.talk.remarks.find(
+        (o) =>
+          o.sent === undefined && o.pull === to.pull && o.ask === to.ask && o.out === to.out && o.note === to.note && o.words === words,
+      )
+      store.change((talk) => {
+        if (was) talk.remarks = talk.remarks.filter((o) => o.id !== was.id)
+        else settled(talk, { key: "", to }, words)
+      })
+      return redraw(pressed)
+    }
+    if (deed.do === "remove") {
+      store.change((talk) => {
+        talk.remarks = talk.remarks.filter((o) => o.id !== deed.id)
+        delete talk.begun[editKey(deed.id)]
+      })
+      return redraw(pressed)
+    }
+    store.change((talk) => {
+      if ("change" in deed) delete talk.agreed[deed.change]
+      else if ("ids" in deed) for (const r of talk.remarks) if (deed.ids.includes(r.id)) delete r.sent
+    })
+    anew()
   }
 
   // ── Zooming and dragging ──────────────────────────────────────────────────────────────────────────────────────────
@@ -327,7 +519,12 @@ export function start() {
   function onKey(e: KeyboardEvent) {
     if (!app.isConnected || e.defaultPrevented) return
     const at = e.target as HTMLElement
-    const isTyping = at.matches?.("input")
+    const isTyping = at.matches?.("input, textarea")
+    // Out of a field first. What was typed in it stays, there and in the storage.
+    if (e.key === "Escape" && at.matches?.("textarea") && !e.isComposing) {
+      e.preventDefault()
+      return one("#head")?.focus({ preventScroll: true })
+    }
     const sel = held()
     if (e.key === "Escape" && !isTyping) {
       if (page.fan !== undefined) spread(page.fan)
@@ -396,8 +593,9 @@ export function start() {
     for (let k = 0; k < 3; k++) {
       if (isFree()) place(page.z, page.x, page.y)
       patch(app, [drawApp()])
+      if (!growsAlone) app.querySelectorAll("textarea").forEach(grow)
       const top = one(".top")!.offsetHeight || page.top
-      const tall = Math.ceil(one(".card > .words")?.offsetHeight ?? 0) || page.tall
+      const tall = [...app.querySelectorAll<HTMLElement>(".card > *")].reduce((n, el) => n + el.offsetHeight, 0) || page.tall
       if (top === page.top && Math.abs(tall - page.tall) <= 1) break
       Object.assign(page, { top, tall })
     }
@@ -405,9 +603,17 @@ export function start() {
     isDrawing = false
   }
 
+  /** A field is as tall as its words. Not every browser does that by itself. */
+  const growsAlone = !!globalThis.CSS?.supports?.("field-sizing", "content")
+  const grow = (el: HTMLTextAreaElement) => {
+    el.style.height = "auto"
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + 3}px`
+  }
+
   function drawApp(): Drawn {
     const g = layout()
     const s: Shown = {
+      talk: { talk: store.talk, kept: store.kept, writing: page.writing, ...(page.copied ? { copied: page.copied } : {}) },
       P,
       g,
       after: page.after,
@@ -496,7 +702,7 @@ export function start() {
           {
             type: "button",
             class: "leave",
-            onclick: () => start_({ pair: undefined, after: true, view: { k: c && listed() ? "changes" : "wall" } }),
+            onclick: () => start_({ pair: undefined, after: true, view: { k: c && listed() ? (c.answers ? "talk" : "changes") : "wall" } }),
           },
           "Stop comparing",
         ),
@@ -510,14 +716,22 @@ export function start() {
         "label",
         { class: "find" },
         h("span", { class: "unseen" }, "Find a mechanic by name or by what it does"),
-        h("input", { type: "search", value: page.q, oninput: search_, placeholder: "Find by name or by what it does" }),
+        h("input", {
+          type: "search",
+          value: page.q,
+          oninput: search_,
+          placeholder: pair ? "Find a mechanic" : "Find by name or by what it does",
+        }),
       ),
       tabs(s),
     )
   }
 
-  function tabs({ pair }: Shown): Drawn {
+  function tabs(s: Shown): Drawn {
+    const { pair } = s
     const { k } = page.view
+    const { unsent, away } = waiting(s)
+    const comments = unsent.length + away.length
     const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
     const tab = (name: string, on: boolean, next: Partial<Look>, only = false) =>
       h(
@@ -534,9 +748,10 @@ export function start() {
     return h(
       "nav",
       { class: "seg", "aria-label": "Lists beside the wall" },
-      tab("The wall", !listed(), {}, true),
-      tab("What’s next", k === "next", { view: { k: "next" } }),
+      tab(phone() ? "Wall" : "The wall", !listed(), {}, true),
+      tab(phone() ? "Next" : "What’s next", k === "next", { view: { k: "next" } }),
       tab(`Changes ${P.changes.length}`, k === "changes", { view: { k: "changes" } }),
+      tab(`Comments${comments > 0 ? ` ${comments}` : ""}`, k === "talk", { view: { k: "talk" } }),
       (!!pair || !!P.since) &&
         tab(number !== undefined ? `#${number}` : "Compare", k === "cmp", {
           view: { k: "cmp" },
@@ -621,6 +836,7 @@ export function start() {
     const wrong = new Set(past ? [] : P.problems.map((p) => p.id).filter((id) => !(c && on && D.stated.some((t) => t.id === id))))
     const near = page.over !== undefined && sel === undefined && g.M[page.over] ? [...g.M[page.over]!.needs, ...g.rev[page.over]!] : []
     const ringed = new Set(page.ring !== undefined ? [page.ring] : near)
+    const comments = countsOf(s)
     const { z } = page
     const isWall = sel === undefined && !phone()
     const isClose = isWall && z >= 1.55
@@ -649,6 +865,7 @@ export function start() {
       const still = on && !m.gone && D.still.includes(id)
       const isMute = !m.gone && (found && found.size > 0 ? !found.has(id) : on ? !mark || mark === "may" : false)
       const number = numbers.get(id)
+      const said = m.gone ? 0 : (comments.get(id) ?? 0)
       const look = [
         `n k-${b.k}`,
         paintOf(P, m.area),
@@ -661,6 +878,7 @@ export function start() {
         b.wrap && "wrap",
         isLoose && "loose",
         wrong.has(id) && "bad",
+        number !== undefined && "numbered",
       ]
       const name = sel !== undefined ? g.M[sel]!.name : ""
       const says = [
@@ -670,6 +888,7 @@ export function start() {
         !m.gone && tagOf(s, id, true),
         !m.gone && hasGap(m) && "has known gaps",
         number !== undefined && `number ${number} on the roadmap`,
+        said > 0 && some(said, "comment", "comments"),
         mark === "may" ? "might be affected" : part !== undefined && `its code is ${percent(part)} of the change`,
         still && "its description didn’t change",
         wrong.has(id) && "disagrees with the code",
@@ -712,6 +931,7 @@ export function start() {
           onclick: (e: MouseEvent) => (moved && e.detail !== 0 ? (moved = false) : follow({ mech: id })),
         },
         number !== undefined && h("span", { class: "num" }, String(number)),
+        said > 0 && b.k !== "two" && h("span", { key: "said", class: "cm", "aria-hidden": "true" }, String(said)),
         h("span", { class: "nm", style: `-webkit-line-clamp:${lines}` }, m.name),
         more !== "" && h("span", { class: "mo", style: `font-size:${NAME_SIZE / z}px;-webkit-line-clamp:${moreLines}` }, more),
         (still || tag !== "" || part !== undefined) &&
@@ -743,7 +963,7 @@ export function start() {
         { class: "words strip" },
         sides.map((after) => {
           const isShown_ = after === s.after
-          const p = panelOf(isShown_ ? s : { ...s, after, g: layout(after) }, page.view)
+          const p = panelWith(isShown_ ? s : { ...s, after, g: layout(after) }, page.view, today())
           return h(
             "div",
             { key: String(after), class: isShown_ ? "" : "hid" },
@@ -752,6 +972,8 @@ export function start() {
           )
         }),
       ),
+      // It keeps its room where the note isn't there, or the card would be lower in Before.
+      h("div", { key: "foot", class: m.gone ? "hid" : "" }, writeIn(cardField(s, id))),
     )
   }
 
@@ -974,7 +1196,7 @@ export function start() {
 
   // ── The lists, and the words on a card ────────────────────────────────────────────────────────────────────────────
   function list(s: Shown): Drawn {
-    const p = panelOf(s, page.view)
+    const p = panelWith(s, page.view, today())
     const isDeep = page.past.some((l) => l.view.k !== "wall" && l.view.k !== "mech")
     const ring = (e: Event) => {
       const id = (e.target as Element).closest<HTMLElement>("[data-m]")?.dataset["m"]
@@ -1017,17 +1239,67 @@ export function start() {
         ? h("button", { type: "button", class: "lk", onclick: () => follow(b.go) }, b.k)
         : h("a", { href: b.href, target: "_blank", rel: "noreferrer" }, b.k)
 
+  /** A field for a comment. Control or Command with Enter adds, as in most such fields; Enter alone is a new line. */
+  const writeIn = (f: Field): Drawn =>
+    h(
+      "div",
+      { key: `field ${f.key}`, class: "say" },
+      h("textarea", {
+        "data-key": f.key,
+        value: f.words,
+        rows: 1,
+        maxlength: MOST_LETTERS,
+        "aria-label": f.to.note !== undefined && f.edit === undefined && f.to.ask === undefined ? `${f.label}: ${f.to.name}` : f.label,
+        placeholder: f.label,
+        oninput: (e: Event) => type(f, (e.target as HTMLTextAreaElement).value),
+        onkeydown: (e: KeyboardEvent) => {
+          if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.isComposing) return
+          e.preventDefault()
+          add(f)
+        },
+      }),
+      h("button", { type: "button", class: "add", title: "Ctrl or Cmd with Enter does the same", onclick: () => add(f) }, f.button),
+      f.closes && action({ words: "Cancel", deed: { do: "leave", key: f.key } }),
+    )
+  const action = (a: Act): Drawn =>
+    h(
+      "button",
+      {
+        key: `${a.words} ${JSON.stringify(a.deed)}`,
+        type: "button",
+        class: a.on === undefined ? "lk" : `opt${a.on ? " y" : ""}`,
+        "aria-pressed": a.on === undefined ? undefined : String(a.on),
+        onclick: (e: MouseEvent) => act(a.deed, e.currentTarget as HTMLElement),
+      },
+      a.words,
+    )
+  const acts = (all?: Act[]) => !!all?.length && h("div", { class: "acts2" }, all.map(action))
+  const bubble = (q: Said): Drawn =>
+    h(
+      "div",
+      { key: q.id, class: "said", "data-r": q.id },
+      !!q.lead && h("p", { class: "lead" }, q.lead),
+      q.field ? writeIn(q.field) : h("blockquote", { class: "qt" }, q.words),
+      acts(q.acts),
+    )
+
   const group = (g: Group): Drawn => {
     const isOpen = !g.fold || page.fold === g.fold
-    const heading = h(g.is ?? "span", {}, g.title ?? "")
+    const heading = g.go
+      ? h("button", { type: "button", class: "hb", onclick: () => follow(g.go!) }, g.title!)
+      : h(g.is ?? "span", {}, g.title ?? "")
     const fold = () => {
       page.fold = isOpen ? undefined : g.fold
       draw()
     }
     return h(
       "section",
-      { class: ["g", g.look && `g-${g.look}`, g.fold && "g-fold"].filter(Boolean).join(" ") },
-      !!g.title && !g.fold && h("h3", {}, heading),
+      {
+        key: g.id ?? (g.field ? `of ${g.field.key}` : undefined),
+        "data-g": g.id,
+        class: ["g", g.look && `g-${g.look}`, g.fold && "g-fold"].filter(Boolean).join(" "),
+      },
+      !!g.title && !g.fold && h("h3", { tabindex: g.id !== undefined && !g.go ? "-1" : undefined }, heading),
       !!g.fold &&
         h(
           "h3",
@@ -1040,6 +1312,7 @@ export function start() {
           ),
         ),
       isOpen && [
+        g.said?.map(bubble),
         g.text?.map((t) => h("p", {}, t.map(bit))),
         !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
         !!g.points?.length &&
@@ -1063,7 +1336,16 @@ export function start() {
           ),
         !!g.quote && h("p", { class: "quote" }, g.quote.map(bit)),
         !!g.more && h("button", { type: "button", class: "lk more", onclick: () => follow(g.more!.go) }, g.more.words),
+        !!g.main &&
+          h(
+            "button",
+            { key: "main", type: "button", class: "main", onclick: (e: MouseEvent) => act(g.main!.deed, e.currentTarget as HTMLElement) },
+            g.main.words,
+          ),
+        acts(g.acts),
+        !!g.field && writeIn(g.field),
         !!g.end && h("p", { class: "end" }, g.end),
+        !!g.task && h("pre", { class: "task", tabindex: "0", "aria-label": "The text as the agent gets it" }, g.task),
       ],
     )
   }
@@ -1098,6 +1380,25 @@ export function start() {
           ),
       ),
     )
+
+  // Which draft answered a comment is worth knowing when that draft is no longer here to say it.
+  const fates = fatesOf(P, store.talk.remarks)
+  const answered = (r: Remark) => {
+    const f = fates.get(r.id)
+    return f?.k === "answered" ? f.by : r.answered
+  }
+  if (store.talk.remarks.some((r) => answered(r) !== r.answered))
+    store.change((talk) => {
+      for (const r of talk.remarks) {
+        const by = answered(r)
+        if (by !== undefined) r.answered = by
+      }
+    })
+  addEventListener("storage", (e) => {
+    if (!app.isConnected || (e.key !== store.key && e.key !== null)) return
+    store.again()
+    draw()
+  })
 
   draw()
   app.addEventListener("focusin", onFocus)
@@ -1176,6 +1477,7 @@ export function opening(P: Overview, hash: string): Look {
   if (pair) Object.assign(at, { pair, view: { k: "cmp" } })
   if (id !== null && layOut(P, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id } }
   if (words.get("find")) return { ...at, q: words.get("find")!, view: { k: "results" } }
+  if (view === "comments") return { ...at, view: { k: "talk" } }
   if (view === "next" || view === "changes" || view === "check" || (view === "wall" && pair)) return { ...at, view: { k: view } }
   return at
 }
@@ -1186,6 +1488,7 @@ export function hashOf(at: Look): string {
   if (at.pair && "since" in at.pair) words.set("since", "")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)
   if (at.view.k === "results" && at.q) words.set("find", at.q)
+  if (at.view.k === "talk") words.set("view", "comments")
   if (["next", "changes", "check"].includes(at.view.k) || (at.view.k === "wall" && at.pair)) words.set("view", at.view.k)
   const all = words.toString()
   return all === "" ? "" : `#${all}`

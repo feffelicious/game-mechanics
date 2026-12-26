@@ -1,5 +1,7 @@
 /** What the overview asks git and GitHub. It never changes a branch, the index or the files on the disk. */
 import { execFileSync } from "node:child_process"
+import { resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import type { Changed } from "./compare.ts"
 
 /** A change that waits for review, as GitHub tells it. */
@@ -48,6 +50,12 @@ export class Repo {
     const url = this.ask("remote", "get-url", "origin") ?? ""
     const at = /github\.com[:/]+([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(url)
     return at ? `https://github.com/${at[1]}/${at[2]}` : undefined
+  }
+
+  /** The same for every copy and worktree of a project that is on GitHub, and else for every worktree of this copy. */
+  project(folder: string, page?: string): string {
+    const at = page?.toLowerCase() ?? pathToFileURL(resolve(this.root, this.ask("rev-parse", "--git-common-dir") ?? ".git")).href
+    return `${at} ${this.ask("rev-parse", "--show-prefix") ?? ""}${folder}`
   }
 
   /** The branch the game is built from: `origin`'s own, or what is checked out where there is no remote. */

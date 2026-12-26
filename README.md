@@ -24,6 +24,7 @@ You decide what a mechanic should be and what comes next. Agents keep the files.
 | Agree a design | Tell an agent which plan you agree to. It writes the day as `agreed` in the mechanic's file |
 | Start work | Name the mechanic: "Build the next part of `wall-climb`". Its file leads to the plan, the code and what it depends on |
 | See what a pull request would do to the game | `npm run mechanics:map`, then **Changes** |
+| Say what you want changed, or have an idea | Write it on its note in the map, or under **Comments**. Then copy all of it to an agent in one go. See [Comments](#comments) |
 | Note what you found while playing | Tell an agent: "Add to `wall-climb` what we saw when playing: …" |
 | Drop something | Say so and why. Its state becomes `cut` and the reason stays, so nobody proposes it again without knowing it |
 
@@ -33,9 +34,9 @@ And keep the files few and short: at most 50 or 60 of them, each read in under a
 ## The map
 
 `npm run mechanics:map` fetches the main branch and the open pull requests, makes one page of them and opens it in the
-browser. With many open, that can take half a minute. The page is a wall of notes, one for each mechanic. It only shows
-things: everything on it comes from the files, the code, git and GitHub, so there is nothing to arrange or keep up to
-date by hand. It is a file inside `.git`, so it is never checked in. Run the command again for a new one.
+browser. With many open, that can take half a minute. The page is a wall of notes, one for each mechanic. What it
+shows of the game comes from the files, the code, git and GitHub, so there is nothing to arrange or keep up to date by
+hand. The only thing you can add is [comments](#comments), and they change nothing in the project. It is a file inside `.git`, so it is never checked in. Run the command again for a new one.
 
 - **Each mechanic is a note, and each area has its colour.** A note's look says its state, as the key under the wall shows.
   A black corner means known gaps. Drag to move the wall, and use the wheel or the buttons to zoom. Point at a note to
@@ -59,6 +60,27 @@ It always shows the main branch and never the files you are working on. Only whi
 show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer, and `gh` signed in
 for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
 makes the page, and `-- --out <file>` puts it somewhere else.
+
+### Comments
+
+Say what you want in your own words, and an agent works out what that changes.
+
+1. **Write.** A note that is picked up has a field at the bottom of its card. An idea that is on no note goes under
+   **Comments**.
+2. **Copy.** "Copy as a task for an agent" puts all of them in one text. Paste it to any agent. The page sends nothing
+   itself.
+3. **Read the draft.** The agent opens a pull request that edits the files and answers every comment. Make the map again,
+   and the draft is under **Comments**. Each changed note has your words, the new text word by word, and the answer.
+4. **Agree, or say more.** An answer to a question, a new comment and "Leave this out" are copied to the agent like the
+   first ones, and it changes the same draft. "Agree to this draft" is a text to copy too. The map shows a draft as agreed
+   once the agent has written the day in the pull request.
+
+After that, a new idea can go in at once. A note about something live says what players have today, so its new text waits
+for the code that makes it true.
+
+Comments are kept by the browser you write them in, on that computer. They stay when you make the map again, but another
+browser doesn't have them, and they go if you clear its data for local files. If your browser keeps nothing for a local
+file, the page says so. A draft and its answers are on GitHub, so everyone in the project sees them.
 
 ## A mechanic's file
 
@@ -125,6 +147,37 @@ Before you start, read the file of the mechanic you are changing and of those it
 When the project works with pull requests, begin each with the heading `## What changes for players`: what they will see,
 be able to do or lose, in the words you would use to them. If they will notice nothing, it says "Nothing" and what the
 change is for. The map sorts the open changes by it.
+
+**When the owner sends comments from the map,** change the mechanics' files on a branch, build nothing, and open a draft
+pull request. Its description answers each comment in this form, which the map reads:
+
+```
+## Answers to comments
+
+### Wall climb (`climb`)
+
+> The owner's words, exactly as they wrote them.
+
+What you changed and why, or why nothing should change.
+
+Changed: `climb`, `jump`
+
+Question: Should it work on ice too?
+- Yes
+- No
+
+### A new idea
+
+> The owner's words.
+
+Added as an idea of its own.
+
+Changed: `ghost`
+```
+
+"Changed" has the file names without `.md`, or `nothing`. Leave the question out when there is none. For more comments on a
+draft, change that same pull request. When the owner agrees to it, write the day right under the first heading, as
+`Agreed: 2026-01-31`. If they comment again after that, take the line away.
 
 ## What the check catches
 

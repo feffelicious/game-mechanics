@@ -6,7 +6,7 @@ import type { Overview } from "./types.ts"
 
 const PAGE = join(import.meta.dirname, "../page")
 /** The page's files, each before those that use it. */
-const PARTS = ["dom.ts", "words.ts", "diff.ts", "map.ts", "find.ts", "wall.ts", "panels.ts", "app.ts"]
+const PARTS = ["dom.ts", "words.ts", "talk.ts", "diff.ts", "map.ts", "find.ts", "wall.ts", "panels.ts", "drafts.ts", "app.ts"]
 const FONT = "archivo.woff2"
 
 /**

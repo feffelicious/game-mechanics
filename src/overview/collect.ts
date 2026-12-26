@@ -4,6 +4,7 @@ import { CONFIG, findIn, loadAndCheck } from "../load.ts"
 import { parseMechanic } from "../parse.ts"
 import type { Config, Found, Mechanic, Source } from "../types.ts"
 import { valuesOf } from "../values.ts"
+import { answersOf } from "./answers.ts"
 import { compare, type Side } from "./compare.ts"
 import { mechOf, noticeOf, roadmapOf, saysOf } from "./describe.ts"
 import type { Pull, Repo } from "./repo.ts"
@@ -162,6 +163,7 @@ export function collect(asked: Asked): Overview {
     }
     const compared = compare(config, now.mechanics, from, to, changed, true)
     const says = saysOf(p.body)
+    const answers = answersOf(p.body, { ...from.mechanics, ...to.mechanics }, folder)
     const known = new Set(from.problems.map((x) => x.file + x.say))
     const breaks = to.problems
       .filter((x) => !known.has(x.file + x.say) && !merged.conflicts.includes(x.file))
@@ -175,6 +177,7 @@ export function collect(asked: Asked): Overview {
       on: under.get(number)!.map((q) => q.number),
       notice: noticeOf(says, compared.files > 0 || config.game_code === undefined),
       ...(says ? { says } : {}),
+      ...(answers ? { answers } : {}),
       breaks,
       conflicts: merged.conflicts,
       ...(blocks(merged.conflicts) ? { apart: true as const } : {}),
@@ -215,6 +218,7 @@ export function collect(asked: Asked): Overview {
     file.startsWith(`${folder}/`) && ids.has(file.slice(folder.length + 1, -3)) ? { id: file.slice(folder.length + 1, -3) } : {}
   return {
     title: config.title,
+    project: repo.project(folder, asked.page),
     made: asked.made,
     main: { name: asked.branch, commit: short(history[0]!.id), at: history[0]!.at },
     ...(asked.stale !== undefined ? { stale: asked.stale } : {}),
