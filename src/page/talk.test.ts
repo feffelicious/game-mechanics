@@ -288,12 +288,13 @@ describe("the lists and the card", () => {
 
   it("lead to every draft, and hold what is not sent and what is with an agent", () => {
     const list = show({ k: "talk" }, undefined, { remarks: [...all, ...mine([{ note: "ice" }]).map((r) => ({ ...r, id: "x" }))] })
-    expect(list.slice(0, 9)).toEqual([
+    expect(list.slice(0, 10)).toEqual([
       "1 comment, not sent",
       "The game’s notes don’t change. You get a draft to say yes or no to.",
-      "# 2 drafts to read",
-      "> Stomping, in other words | Answers 1 comment. Agreed 12 February.",
+      "# A draft to read",
       "> A skid you can hear, and ice that melts | Answers your 3 comments. 1 question to you.",
+      "# An agreed draft",
+      "> Stomping, in other words | Answers 1 comment. Agreed 12 February.",
       "# Not sent yet",
       "[[Copy as a task for an agent]]",
       "# What the agent gets",
@@ -636,9 +637,24 @@ describe("the page with comments", () => {
     expect(title()).toBe("No comments yet")
   })
 
+  it("says on the tab that a draft has come, beside what is unsent, and not for one that is agreed", () => {
+    const tab = () => shown(".seg button").find((b) => b.textContent!.startsWith("Comments"))!
+    const says = () => [tab().textContent, tab().getAttribute("aria-label")]
+    open(plainP)
+    expect(says()).toEqual(["Comments", null])
+    // Two drafts are open here, and one of them is agreed.
+    open(P, "#mechanic=ice")
+    expect(says()).toEqual(["Comments, 1 draft", "Comments, 1 draft to read"])
+    type("Colder.")
+    press("Enter", { ctrlKey: true })
+    expect(says()).toEqual(["Comments 1, 1 draft", "Comments 1, 1 draft to read"])
+    open(game.ask({ pulls: [game.drafts[1]!] }))
+    expect(says()).toEqual(["Comments 1", null])
+  })
+
   it("fits five short names of lists on a phone", () => {
     Object.assign(window, { innerWidth: 390, innerHeight: 844 })
     open(P)
-    expect(shown(".seg button").map((b) => b.textContent)).toEqual(["Wall", "Next", "Changes 7", "Comments", "Compare"])
+    expect(shown(".seg button").map((b) => b.textContent)).toEqual(["Wall", "Next", "Changes 7", "Comments, 1 draft", "Compare"])
   })
 })

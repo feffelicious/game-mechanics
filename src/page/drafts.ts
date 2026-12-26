@@ -187,6 +187,9 @@ function begunOn(s: Shown, which: (b: Begun, key: string) => boolean): Group | f
   return all.length > 0 && { title: "Begun, and not added", rows: all.map(row) }
 }
 
+/** The drafts that wait for the owner. One that is agreed to waits for its agent. */
+export const draftsToRead = (P: Overview) => P.changes.filter((c) => c.answers && c.answers.agreed === undefined)
+
 // ── The list of comments ────────────────────────────────────────────────────────────────────────────────────────────
 function talkPanel(s: Shown, today: string): Panel {
   const { P } = s
@@ -195,6 +198,8 @@ function talkPanel(s: Shown, today: string): Panel {
   const fates = fatesOf(P, talk.remarks)
   const done = talk.remarks.filter((r) => fates.get(r.id)!.k === "done")
   const drafts = P.changes.filter((c) => c.answers)
+  const toRead = draftsToRead(P)
+  const agreedTo = drafts.filter((c) => !toRead.includes(c))
   const draftRow = (c: Change): Row => {
     const { comments, agreed } = c.answers!
     const mine = answeredBy(c, talk.remarks).size
@@ -230,10 +235,11 @@ function talkPanel(s: Shown, today: string): Panel {
         look: "bad",
         text: [x("This browser won’t keep comments for this page. They are gone when you close it, so send them first.")],
       },
-      drafts.length > 0 && {
-        title: drafts.length === 1 ? "A draft to read" : `${drafts.length} drafts to read`,
-        rows: drafts.map(draftRow),
+      toRead.length > 0 && {
+        title: toRead.length === 1 ? "A draft to read" : `${toRead.length} drafts to read`,
+        rows: toRead.map(draftRow),
       },
+      agreedTo.length > 0 && { title: agreedTo.length === 1 ? "An agreed draft" : "Agreed drafts", rows: agreedTo.map(draftRow) },
       ...(unsent.length > 0
         ? copying(
             s,

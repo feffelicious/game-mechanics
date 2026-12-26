@@ -4,7 +4,7 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { cardField, countsOf, editKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import { cardField, countsOf, draftsToRead, editKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -732,14 +732,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const { k } = page.view
     const { unsent, away } = waiting(s)
     const comments = unsent.length + away.length
+    const drafts = draftsToRead(P).length
+    const talk = `Comments${comments > 0 ? ` ${comments}` : ""}`
+    const news = some(drafts, "draft", "drafts")
     const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
-    const tab = (name: string, on: boolean, next: Partial<Look>, only = false) =>
+    const tab = (name: string | Drawn[], on: boolean, next: Partial<Look>, only = false, says?: string) =>
       h(
         "button",
         {
           type: "button",
           class: [only && "only", on && "y"].filter(Boolean).join(" "),
           "aria-pressed": String(on),
+          "aria-label": says,
           // Pressed once more it closes its list, except on a phone, where the wall has a button of its own.
           onclick: () => (only || (on && !phone()) ? shut() : start_(next)),
         },
@@ -751,7 +755,16 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       tab(phone() ? "Wall" : "The wall", !listed(), {}, true),
       tab(phone() ? "Next" : "What’s next", k === "next", { view: { k: "next" } }),
       tab(`Changes ${P.changes.length}`, k === "changes", { view: { k: "changes" } }),
-      tab(`Comments${comments > 0 ? ` ${comments}` : ""}`, k === "talk", { view: { k: "talk" } }),
+      // A narrow window has no room for both beside each other.
+      drafts > 0
+        ? tab(
+            [h("span", {}, talk), h("span", { class: "comma" }, ", "), h("span", { class: "news" }, news)],
+            k === "talk",
+            { view: { k: "talk" } },
+            false,
+            `${talk}, ${news} to read`,
+          )
+        : tab(talk, k === "talk", { view: { k: "talk" } }),
       (!!pair || !!P.since) &&
         tab(number !== undefined ? `#${number}` : "Compare", k === "cmp", {
           view: { k: "cmp" },
