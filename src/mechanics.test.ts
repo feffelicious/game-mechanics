@@ -89,6 +89,42 @@ describe("a project whose files agree with its code", () => {
     expect(findIn(code.replaceAll("\n", "\r\n"), source)).toEqual(findIn(code, source))
   })
 
+  it("limits a pattern to one part of a file with after and before", () => {
+    const code = [
+      "enum Ability {",
+      "  JUMP,",
+      "  CLIMB,",
+      "}",
+      "",
+      "enum Foe {",
+      "  SLIME,",
+      "  BAT,",
+      "}",
+      "",
+    ].join("\n")
+    const abilities = { file: "src/types.gd", after: "^enum Ability \\{", before: "^\\}", pattern: "^  (\\w+)," }
+    const foes = { file: "src/types.gd", after: "^enum Foe \\{", pattern: "^  (\\w+)," }
+    const headOnly = { file: "src/types.gd", before: "^enum Foe \\{", pattern: "^  (\\w+)," }
+    const missingAfter = { file: "src/types.gd", after: "^enum Item \\{", before: "^\\}", pattern: "^  (\\w+)," }
+    const missingBefore = { file: "src/types.gd", after: "^enum Ability \\{", before: "^end$", pattern: "^  (\\w+)," }
+
+    expect(findIn(code, abilities).map((f) => f.name)).toEqual(["JUMP", "CLIMB"])
+    expect(findIn(code.replaceAll("\n", "\r\n"), abilities).map((f) => f.name)).toEqual(["JUMP", "CLIMB"])
+    expect(findIn(code, foes).map((f) => f.name)).toEqual(["SLIME", "BAT"])
+    expect(findIn(code, headOnly).map((f) => f.name)).toEqual(["JUMP", "CLIMB"])
+    expect(findIn(code, missingAfter)).toEqual([])
+    expect(findIn(code, missingBefore)).toEqual([])
+
+    const cfg = JSON.parse(FILES["docs/mechanics/config.json"]!)
+    cfg.owned.abilities.from = [abilities]
+    put("docs/mechanics/config.json", JSON.stringify(cfg))
+    put("src/types.gd", code)
+    expect(problems()).toEqual([])
+
+    put("src/types.gd", code.replace("  CLIMB,\n", "  CLIMB,\n  DASH,\n"))
+    expect(problems()).toEqual(['src/types.gd: the ability "DASH" belongs to no mechanic. Add it to "owns" in a file in docs/mechanics.'])
+  })
+
   it("reads files with Windows line endings, and a list with a line for each thing", () => {
     const listed = FILES["docs/mechanics/jump.md"]!.replace("[src/player.gd]", "\n  - src/player.gd\n  - src/flags.gd")
     for (const text of [listed, listed.replaceAll("\n", "\r\n")]) {

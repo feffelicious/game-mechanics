@@ -9,7 +9,18 @@ const NOT_MECHANICS = ["README.md"]
 
 export function findIn(text: string, source: Source): Found[] {
   // On Windows git may check files out with \r\n, and a pattern is written for \n.
-  return [...text.replaceAll("\r\n", "\n").matchAll(new RegExp(source.pattern, "gm"))].map((m) => ({
+  let slice = text.replaceAll("\r\n", "\n")
+  if (source.after !== undefined) {
+    const m = new RegExp(source.after, "m").exec(slice)
+    if (!m) return []
+    slice = slice.slice(m.index + m[0].length)
+  }
+  if (source.before !== undefined) {
+    const m = new RegExp(source.before, "m").exec(slice)
+    if (!m) return []
+    slice = slice.slice(0, m.index)
+  }
+  return [...slice.matchAll(new RegExp(source.pattern, "gm"))].map((m) => ({
     name: m[1]!,
     file: source.file,
     ...(m.groups?.["value"] !== undefined ? { value: m.groups["value"] } : {}),

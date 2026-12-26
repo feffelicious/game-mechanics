@@ -187,12 +187,12 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 | In the config | Means |
 |---|---|
 | `title`, `areas` | Required. The project's name, and the headings the mechanics are listed under, in order |
-| `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state |
+| `owned` | Required, and may be `{}`. Lists in the code that the mechanics divide between them: abilities, enemies, routes. `pattern`'s first group is the name. When a group called `value` reads `true` or `false`, it is compared with the state. Optional `after` and `before` patterns limit the search to one part of the file, such as a single enum or list |
 | `plans` | The folder where each plan must belong to a mechanic, and the files in it that aren't plans |
 | `roadmap` | The file that must list what is planned, being built or switched off |
 | `game_code` | A pattern for the paths players meet, without tests. It tells a change to the game from one to its documents |
 | `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, what is built must name its `code`, and game code that is neither there nor here gets a note |
-| `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned` |
+| `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` (and optional `after` / `before`) finds a name and a `value`, as in `owned` |
 | `unknowable` | For the map: what no file can tell once certain files change, such as how a model behaves with new instructions. `say` is the sentence and `paths` the files or folders |
 
 Start with one or two things in `owned`, the lists you would be annoyed to find something missing from. They are what
