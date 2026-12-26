@@ -135,9 +135,15 @@ change is for. The map sorts the open changes by it.
 
 It can't tell whether the words are true. `-- --state planned,off` shows only those states.
 
-Two things get a note and never fail: game code that belongs to no mechanic and isn't shared, and a push that changes game
-code and no mechanic. Most of those alter nothing a player would describe differently, so don't edit a file only to quiet
-the note.
+Three things get a note and never fail:
+
+- **Game code that belongs to no mechanic** and isn't shared.
+- **A push that changes the game and no mechanic.** Where the config has `numbers` or `unknowable`, only a push that changes
+  one of those, since nothing else here can judge them. It names the numbers, as in `JUMP_HEIGHT: 3 → 4`, and the closest
+  mechanics. Without either, every push that changes game code. Most alter nothing a player would describe differently, so
+  don't edit a file only to quiet the note.
+- **What was already wrong before the branch began,** when it is pushed. Merging on GitHub runs no hook, so a contradiction
+  can get into the main branch, and those who build on it aren't stopped for it.
 
 ## Setting it up
 
@@ -192,8 +198,8 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 | `roadmap` | The file that must list what is planned, being built or switched off |
 | `game_code` | A pattern for the paths players meet, without tests. It tells a change to the game from one to its documents |
 | `shared` | Game code that belongs to no mechanic on purpose: a few words on what it is, and its files and folders. Once it is there, even as `{}`, what is built must name its `code`, and game code that is neither there nor here gets a note |
-| `numbers` | For the map: where the game's numbers are, so that it can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned` |
-| `unknowable` | For the map: what no file can tell once certain files change, such as how a model behaves with new instructions. `say` is the sentence and `paths` the files or folders |
+| `numbers` | Where the game's numbers are, so that the map and the note before a push can say which ones a change alters. `pattern` finds a name and a `value`, as in `owned` |
+| `unknowable` | What no file can tell once certain files change, such as how a model behaves with new instructions. The map and the note before a push say it. `say` is the sentence and `paths` the files or folders |
 
 Start with one or two things in `owned`, the lists you would be annoyed to find something missing from. They are what
 keeps the files honest.
@@ -208,8 +214,9 @@ you mean to keep the code.
 ### Checking before a push
 
 Copy [hooks](hooks) to `.githooks` in your project and let `npm install` turn them on, with
-`"prepare": "node .githooks/install.mjs"` in `package.json`. A push that would send a contradiction then stops, and says
-what to fix. It reads the commit that is pushed, so a fix has to be committed to count.
+`"prepare": "node .githooks/install.mjs"` in `package.json`. A push that would add a contradiction then stops, and says
+what to fix. It reads the commit that is pushed, so a fix has to be committed to count. What was wrong before the branch
+began only gets a note.
 
 ### A newer version
 
