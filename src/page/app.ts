@@ -284,6 +284,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     }
     const at = document.activeElement as HTMLElement | null
     if (at && at !== document.body && at.isConnected) return
+    // Safari gives a button that is clicked no focus. It is still the place to go on from.
+    if (pressed?.isConnected && !pressed.closest(".hid")) return pressed.focus({ preventScroll: true })
     const near = about.find((el) => el.isConnected)?.querySelector<HTMLElement>("button, textarea, h3[tabindex]")
     ;(near ?? one(".card .say textarea") ?? one("#head"))?.focus({ preventScroll: true })
   }

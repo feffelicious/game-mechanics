@@ -566,7 +566,8 @@ describe("the page with comments", () => {
     open(P, "#change=21")
     button("No, they fade").click()
     expect(button("No, they fade").getAttribute("aria-pressed")).toBe("true")
-    expect(document.activeElement).not.toBe(document.body)
+    // A click gives a button no focus here, as in Safari, and the next Tab goes on from what was clicked all the same.
+    expect(document.activeElement).toBe(button("No, they fade"))
     expect(button("Agree to")).toBeUndefined()
     button("No, they fade").click()
     expect(button("Agree to")).toBeDefined()
