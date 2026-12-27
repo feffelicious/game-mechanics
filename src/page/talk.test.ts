@@ -750,4 +750,42 @@ describe("the page with comments", () => {
     open(P)
     expect(shown(".seg button").map((b) => b.textContent)).toEqual(["Wall", "Next", "Changes 7", "Comments, 1 draft", "Compare"])
   })
+
+  it("clears all answered comments and backs up or restores comments", async () => {
+    const key = `game-mechanics comments: ${P.project}`
+    disk.setItem(
+      key,
+      JSON.stringify({
+        remarks: [
+          { id: "d1", words: "One.", note: "run", sent: DAY_, answered: 21 },
+          { id: "d2", words: "Two.", note: "ice", sent: DAY_, answered: 21 },
+        ],
+        begun: {},
+        agreed: {},
+      }),
+    )
+    open(plainP, "#view=comments")
+    button("Answered earlier (2)").click()
+    button("Clear all").click()
+    expect(title()).toBe("No comments yet")
+
+    button("Back up or restore comments").click()
+    const restoreField = () => $("[data-key=restore]") as HTMLTextAreaElement
+    type("not json", restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("No valid backup comments found.")
+
+    const backup = JSON.stringify({
+      remarks: [{ id: "b1", words: "Restored idea." }],
+      agreed: { 22: DAY_ },
+    })
+    type(backup, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Restored 1 comment.")
+    expect(title()).toBe("1 comment, not sent")
+
+    button("Copy backup").click()
+    await settle()
+    expect(JSON.parse(clipboard[0]!).remarks[0].id).toBe("b1")
+  })
 })

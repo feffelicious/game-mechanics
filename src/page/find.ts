@@ -20,13 +20,30 @@ export type Hits = { ids: string[]; stems: string[]; loose: boolean }
 export function search(P: Overview, g: Layout, q: string): Hits {
   const stems = stemsOf(q)
   if (stems.length === 0) return { ids: [], stems, loose: false }
-  const worth = (id: string, stem: string) => {
+  const textOf = (id: string) => {
     const m = g.M[id]!
-    if (begins(m.name, stem)) return 10
-    if (begins(saidOf(m).join(" "), stem)) return 3
-    return begins([id, ...m.plans, areaName(P, m.area)].join(" ").replace(/[-_/]/g, " "), stem) ? 1 : 0
+    const said = saidOf(m).join(" ")
+    const meta = [id, ...m.plans, ...m.code, ...m.switches.map((s) => s.name), areaName(P, m.area)].join(" ").replace(/[-_/.]/g, " ")
+    return { m, said, meta }
   }
-  const all = g.ids.map((id) => ({ id, each: stems.map((s) => worth(id, s)) }))
+  const cache = new Map(g.ids.map((id) => [id, textOf(id)]))
+  const worth = (id: string, stem: string) => {
+    const { m, said, meta } = cache.get(id)!
+    if (begins(m.name, stem)) return 10
+    if (begins(said, stem)) return 3
+    return begins(meta, stem) ? 1 : 0
+  }
+  const each = stems.map((stem) => {
+    const scores = g.ids.map((id) => worth(id, stem))
+    if (stem.length >= 3 && scores.every((v) => v === 0)) {
+      return g.ids.map((id) => {
+        const { m, said, meta } = cache.get(id)!
+        return `${m.name} ${said} ${meta}`.toLowerCase().includes(stem) ? 0.5 : 0
+      })
+    }
+    return scores
+  })
+  const all = g.ids.map((id, i) => ({ id, each: each.map((col) => col[i]!) }))
   // A word that few mechanics have says more than one that most of them have.
   const rare = stems.map((_, k) => Math.log(1 + all.length / (1 + all.filter((r) => r.each[k]! > 0).length)) ** 2)
   const sum = (r: { each: number[] }) => r.each.reduce((n, v, k) => n + v * rare[k]!, 0)

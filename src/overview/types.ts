@@ -56,10 +56,10 @@ export type Loose = { path: string; lines: number; shared: boolean; file?: "new"
 export type Value = { name: string; what: string; was?: string; is?: string; how: "new" | "gone" | "changed" }
 
 /** Two versions of the game, and what lies between them. */
-export type Compared = {
+export type Compared<M = Mech> = {
   /** The mechanics of either side that are not as they are now. Null: not there. */
-  before: Record<string, Mech | null>
-  after: Record<string, Mech | null>
+  before: Record<string, M | null>
+  after: Record<string, M | null>
   /** Whether both sides have mechanic files. If not, only the code can say what changed. */
   told: boolean
   stated: Stated[]
@@ -85,7 +85,7 @@ export type Compared = {
 }
 
 /** What went into the main branch in one go. */
-export type Step = { id: string; at: string; title: string; number?: number; compared: Compared }
+export type Step = { id: string; at: string; title: string; number?: number; compared: Compared<Mech | number> }
 
 /** One of the owner's comments, as the agent answers it in the description of its draft. */
 export type Answer = {
@@ -164,4 +164,6 @@ export type Overview = {
   since?: { id: string; at: string; looked: boolean; count: number; compared: Compared }
   /** The same, one by one, newest first. The oldest are left out when there are very many. */
   steps: Step[]
+  /** Deduplicated mechanic snapshots referenced by index from `steps`. */
+  pool?: Mech[]
 }

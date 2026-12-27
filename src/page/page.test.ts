@@ -66,7 +66,7 @@ const large = (n: number, areas = 8): Overview => ({
 })
 const LAPTOP: Room = { w: 1440, h: 780, top: 58, listed: false }
 const WINDOWS = [LAPTOP, { ...LAPTOP, w: 1366, h: 650 }, { ...LAPTOP, w: 1280, h: 680 }, { ...LAPTOP, w: 1920, h: 960 }]
-const on = (data: Overview, room: Room, D?: Compared, after = true) => {
+const on = (data: Overview, room: Room, D?: Compared<Mech | number>, after = true) => {
   const g = layOut(data, D, after)
   return { g, wall: wallOf(g, (a) => areaName(data, a), room) }
 }
@@ -400,6 +400,21 @@ describe("finding", () => {
     expect(() => find("(.*[")).not.toThrow()
     expect(read(show({ k: "results" }, undefined, { q: "c++ teapot" }))[0]).toContain("No mechanic uses the word")
   })
+  it("searches code paths, switches, and substrings of length >= 3", () => {
+    expect(find("climb.gd").ids).toContain("climb")
+    expect(find("double_jump").ids).toContain("jump")
+    expect(find("atform").ids).toContain("platforms")
+  })
+  it("combines state filter and search query, and shows all results when asked", () => {
+    expect(read(show({ k: "results" }, undefined, { q: "jump", lit: "cut" }))[0]).toBe("“jump” among cut: none")
+    const many = large(20)
+    const g = layOut(many)
+    const limited = panelOf({ P: many, g, after: true, all: false, q: "area", lit: undefined }, { k: "results" })
+    expect(limited.groups.filter((gr) => gr.look === "hit")).toHaveLength(12)
+    expect(limited.groups.at(-1)!.more?.words).toBe("Show all 20")
+    const expanded = panelOf({ P: many, g, after: true, all: true, q: "area", lit: undefined }, { k: "results" })
+    expect(expanded.groups.filter((gr) => gr.look === "hit")).toHaveLength(20)
+  })
 })
 
 describe("the panels", () => {
@@ -426,7 +441,7 @@ describe("the panels", () => {
       "> Foes that turn round | #15, draft, code of 2 mechanics",
       "# Players notice nothing yet (2)",
       "> A glide | #17, code of 2 mechanics, check fails",
-      "> Platforms that fall | #16, code of 1 mechanic",
+      "> Platforms that fall | #16, code of 1 mechanic, conflicts",
       "# No game code (1)",
       "> A better plan | #18",
     ])
@@ -527,7 +542,7 @@ describe("the panels", () => {
   })
 
   it("say nothing of the code when nobody said which files are the game's", () => {
-    const quiet = <T extends { compared: Overview["changes"][number]["compared"] }>(c: T): T => ({
+    const quiet = <T extends { compared: Compared<Mech | number> }>(c: T): T => ({
       ...c,
       compared: { ...c.compared, size: {}, files: 0, lines: 0, loose: [] },
     })
@@ -882,5 +897,79 @@ describe("the page", () => {
     expect($(".board").textContent).toBe("No mechanic has a file yet.")
     button("Changes 0").click()
     expect($(".panel").textContent).toContain("It was made offline.")
+  })
+
+  it("draws directional hover links and rings even when all links are hidden", () => {
+    expect($(".ln-in").getAttribute("d")).toBe("")
+    expect($(".ln-out").getAttribute("d")).toBe("")
+    note("stomp").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+    vi.advanceTimersByTime(200)
+    expect($(".ln-in").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-inArr").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-out").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-outArr").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect(note("jump").className).toContain("ring-in")
+    expect(note("spikes").className).toContain("ring-out")
+  })
+
+  it("supports arrow chevrons on full web links and 2nd-hop notes on narrow desktops", () => {
+    const links = linksOf(layOut(P), wallOf(layOut(P), (a) => areaName(P, a), LAPTOP))
+    expect(links.every((l) => l.arrow.startsWith("M") && l.arrow.includes("L"))).toBe(true)
+    const chain = large(12, 4)
+    chain.mechanics["m0"]!.needs = []
+    for (let i = 1; i < 6; i++) chain.mechanics[`m${i}`]!.needs = [`m${i - 1}`]
+    const held = heldOf(layOut(chain), "m2", { w: 900, h: 700, top: 58, listed: false }, 300)
+    expect(held.farLeft).toContain("m0")
+    expect(held.farRight).toContain("m4")
+  })
+
+  it("supports /, b, [, ], Escape in search, and flank ArrowRight focusing card head", () => {
+    press("/")
+    expect(document.activeElement).toBe($("input"))
+    const field = $("input") as HTMLInputElement
+    field.value = "ice"
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+    press("Escape")
+    expect(field.value).toBe("")
+    expect($(".panel")).toBeNull()
+
+    location.hash = "#change=14"
+    open()
+    press("b")
+    expect($("header").className).toBe("top vs")
+    press("b")
+    expect($("header").className).toBe("top vs on")
+    press("]")
+    expect($(".walk").textContent).toContain("Changed note 1 of 5")
+    press("[")
+    expect($(".walk").textContent).toContain("Changed note 5 of 5")
+
+    location.hash = "#mechanic=stomp"
+    open()
+    note("jump").focus()
+    press("ArrowRight")
+    expect(document.activeElement).toBe($("#head"))
+  })
+
+  it("round-trips state, side=before, and view=wrong in hash and responds to popstate", () => {
+    for (const hash of ["#change=14&side=before", "#state=live", "#find=jump&state=live", "#view=wrong"])
+      expect(hashOf(opening(P, hash))).toBe(hash)
+    expect(plain("*soft* **bold** `code`")).toBe("soft bold code")
+    expect(bits(P, "*soft*")).toEqual([{ x: "soft", italic: true }])
+    open()
+    button("What’s next").click()
+    expect(location.hash).toBe("#view=next")
+    history.replaceState(null, "", "#")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+    expect($(".panel")).toBeNull()
+  })
+
+  it("keeps multiple folds expanded independently on a card", () => {
+    location.hash = "#mechanic=climb"
+    open()
+    button("Open changes that touch it").click()
+    button("Read more, and where its code is").click()
+    expect(button("Open changes that touch it").getAttribute("aria-expanded")).toBe("true")
+    expect(button("Read more, and where its code is").getAttribute("aria-expanded")).toBe("true")
   })
 })

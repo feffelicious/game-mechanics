@@ -181,7 +181,7 @@ export const isLegible = (w: number, h: number) => w >= 66 && linesThatFit(h) >=
  * Every tie on the wall, each as a line that runs only where no note is: under the rows, and down between the notes. All
  * that lead from one mechanic share a lane, and so look like one line that branches.
  */
-export function linksOf(g: Layout, wall: Wall): { from: string; to: string; d: string }[] {
+export function linksOf(g: Layout, wall: Wall): { from: string; to: string; d: string; arrow: string }[] {
   const { at, rows } = wall
   const rowOf = new Map(rows.flatMap((ids, r) => ids.map((id) => [id, r] as const)))
   const under = rows.map((ids) => at[ids[0]!]!.y + at[ids[0]!]!.h + GAP / 2)
@@ -192,7 +192,7 @@ export function linksOf(g: Layout, wall: Wall): { from: string; to: string; d: s
     const spots = holes.map(([l, r]) => (r - l <= GAP + 1 ? (l + r) / 2 + lane : within(l + 5 + lane, wanted, r - 5 + lane)))
     return spots.reduce((a, b) => (Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a))
   }
-  const out: { from: string; to: string; d: string }[] = []
+  const out: { from: string; to: string; d: string; arrow: string }[] = []
   g.ids.forEach((need, n) => {
     const lane = ((n % 4) - 1.5) * 1.7
     for (const user of g.rev[need]!) {
@@ -209,7 +209,11 @@ export function linksOf(g: Layout, wall: Wall): { from: string; to: string; d: s
         d += `V${under[r]! + lane}H${x}`
       }
       d += `V${under[ra === rb ? ra : down ? rb - 1 : rb]! + lane}H${end}V${down && ra !== rb ? b.y : b.y + b.h}`
-      out.push({ from: need, to: user, d })
+      const arrow =
+        down && ra !== rb
+          ? `M${end - 4} ${b.y - 5}L${end} ${b.y - 1}L${end + 4} ${b.y - 5}`
+          : `M${end - 4} ${b.y + b.h + 5}L${end} ${b.y + b.h + 1}L${end + 4} ${b.y + b.h + 5}`
+      out.push({ from: need, to: user, d, arrow })
     }
   })
   return out
@@ -270,12 +274,12 @@ export function heldOf(g: Layout, id: string, room: Room, tall: number, fanned?:
   const pileTop = H - 10 - pileRows * 48
 
   // The card is always in the middle; what it needs is on its left, and what relies on it on its right.
-  const [big, tiny] = [W >= 1400, W < 1100]
-  const wide = big ? 372 : tiny ? 290 : W < 1340 ? 316 : 336
+  const [big, tiny, slim] = [W >= 1400, W < 1100, W < 960]
+  const wide = big ? 372 : slim ? 270 : tiny ? 290 : W < 1340 ? 316 : 336
   const [y0, y1] = [80, pileTop - 16]
   const high = Math.max(60, y1 - y0)
   const mid = y0 + high / 2
-  const space = big ? 52 : tiny ? 26 : 36
+  const space = big ? 52 : slim ? 18 : tiny ? 26 : 36
   const column = (
     ids: string[],
     x: number,
@@ -324,8 +328,8 @@ export function heldOf(g: Layout, id: string, room: Room, tall: number, fanned?:
       return two
     }
     const many = one.length > 8
-    const near = many ? Math.min(space, big ? 32 : 24) : space
-    const w = many ? (tiny ? 170 : 212) : big ? 172 : tiny ? 130 : 150
+    const near = many ? Math.min(space, big ? 32 : slim ? 18 : 24) : space
+    const w = many ? (slim ? 150 : tiny ? 170 : 212) : big ? 172 : slim ? 116 : tiny ? 130 : 150
     const between = many ? 5 : 13
     const h = Math.floor(within(lowest, (high - (one.length - 1) * between) / one.length, many ? 40 : 62))
     const x = away(near, w)
