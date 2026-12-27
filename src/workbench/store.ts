@@ -149,7 +149,7 @@ export class WorkbenchCorruptError extends Error {
 
 const MAX_TASKS = 200
 const MAX_EVENTS = 500
-const LOCK_TIMEOUT_MS = 5_000
+const LOCK_TIMEOUT_MS = 10_000
 const STALE_LOCK_MS = 3_000
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
@@ -256,31 +256,35 @@ export class WorkbenchStore {
           }
         }
         const code = (e as NodeJS.ErrnoException).code
-        if (code !== "EEXIST") throw e
-        try {
-          const st = statSync(this.lockFile)
-          const age = Date.now() - st.mtimeMs
-          let deadOwner = false
-          if (age >= 50) {
-            try {
-              const raw = readFileSync(this.lockFile, "utf8")
-              const ownerPid = Number(raw.split(/\r?\n/)[0]?.trim())
-              deadOwner = ownerPid > 0 && ownerPid !== process.pid && isPidDead(ownerPid)
-            } catch {
-              // lock disappeared or unreadable
+        // On Windows, opening a lockfile that another process just unlinked (pending delete) throws EPERM/EACCES/EBUSY.
+        if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw e
+        if (code === "EEXIST") {
+          try {
+            const st = statSync(this.lockFile)
+            const age = Date.now() - st.mtimeMs
+            let deadOwner = false
+            // Avoid opening the lockfile during normal short contention (<250ms), which triggers delete-pending EPERM on Windows.
+            if (age >= 250) {
+              try {
+                const raw = readFileSync(this.lockFile, "utf8")
+                const ownerPid = Number(raw.split(/\r?\n/)[0]?.trim())
+                deadOwner = ownerPid > 0 && ownerPid !== process.pid && isPidDead(ownerPid)
+              } catch {
+                // lock disappeared or unreadable
+              }
             }
-          }
-          if (deadOwner || age > STALE_LOCK_MS) {
-            try {
-              unlinkSync(this.lockFile)
-            } catch {
-              // another process may have removed it
+            if (deadOwner || age > STALE_LOCK_MS) {
+              try {
+                unlinkSync(this.lockFile)
+              } catch {
+                // another process may have removed it
+              }
+              continue
             }
+          } catch {
+            // lock vanished right now; retry immediately
             continue
           }
-        } catch {
-          // lock vanished right now; retry immediately
-          continue
         }
         if (Date.now() >= deadline) {
           throw new Error("Timed out waiting for workbench lock.")
@@ -291,10 +295,19 @@ export class WorkbenchStore {
     try {
       return fn()
     } finally {
-      try {
-        unlinkSync(this.lockFile)
-      } catch {
-        // ignore
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          unlinkSync(this.lockFile)
+          break
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code
+          if (code === "ENOENT") break
+          if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && attempt < 2) {
+            sleepSync(5 * (attempt + 1))
+            continue
+          }
+          break
+        }
       }
     }
   }
@@ -323,17 +336,38 @@ export class WorkbenchStore {
     mkdirSync(dirname(this.file), { recursive: true })
     const json = JSON.stringify(data, null, 2)
     const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
-    try {
-      writeFileSync(tmp, json, "utf8")
-      renameSync(tmp, this.file)
-    } catch {
-      // On Windows, rename over an open file can occasionally fail; fall back to direct write and clean up tmp.
+    writeFileSync(tmp, json, "utf8")
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        unlinkSync(tmp)
-      } catch {
-        // ignore
+        renameSync(tmp, this.file)
+        return
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code
+        if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && attempt < 3) {
+          sleepSync(10 * (attempt + 1))
+          continue
+        }
+        break
       }
-      writeFileSync(this.file, json, "utf8")
+    }
+    // On Windows, rename over an open file can occasionally fail; fall back to direct write and clean up tmp.
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // ignore
+    }
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        writeFileSync(this.file, json, "utf8")
+        return
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code
+        if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && attempt < 3) {
+          sleepSync(10 * (attempt + 1))
+          continue
+        }
+        throw e
+      }
     }
   }
 
@@ -725,8 +759,17 @@ export class WorkbenchStore {
   agreeTask(taskId: string, on: string, message?: string): { task: WorkbenchTask; event: WorkbenchEvent } {
     return this.mutate((data) => {
       const task = data.tasks.find((t) => t.id === taskId)
-      if (!task) throw new Error(`Task "${taskId}" not found.`)
-      if (task.status === "cancelled") throw new Error(`Cannot agree to cancelled task "${taskId}".`)
+      if (!task) throw Object.assign(new Error(`Task "${taskId}" not found.`), { status: 404 })
+      if (task.status !== "done") {
+        throw Object.assign(
+          new Error(
+            task.status === "cancelled"
+              ? `Cannot agree to cancelled task "${taskId}".`
+              : `Cannot agree to task "${taskId}" while it is ${task.status}; wait until it is done.`,
+          ),
+          { status: 409 },
+        )
+      }
       const now = new Date().toISOString()
       task.agreedAt = on
       const needsPrStamp =

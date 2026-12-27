@@ -930,6 +930,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
             if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
             if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
+            const isDirectDocTask =
+              (res.task.intent === "draft" || res.task.intent === "plan") &&
+              res.task.delivery === "direct" &&
+              res.task.pr === undefined
             page.live.notice =
               res.stamped && res.stamped.length > 0
                 ? `Agreed and stamped agreed: ${on} on ${res.stamped.join(", ")}.`
@@ -937,7 +941,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                   ? res.eventSubscriberActive
                     ? `Agreement sent to live agent${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""}.`
                     : `Agreement recorded${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""} — run work_on_next_task in your agent to stamp Agreed: ${on}.`
-                  : `Marked done (${on}).`
+                  : isDirectDocTask
+                    ? (res.task.changed?.length ?? 0) === 0
+                      ? `Agreed (${on}). No agreed date was written because no changed mechanic files were reported.`
+                      : `Agreed (${on}). No agreed date was written because none of the reported files matched a mechanic note on disk.`
+                    : res.task.intent === "review" || res.task.intent === "ask"
+                      ? `Marked done (${on}).`
+                      : `Agreed (${on}).`
           }
           if (res.overview) applyOverview(res.overview)
           else draw()
@@ -2335,11 +2345,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               list.map((t) => {
                 const openQs = t.questions.filter((q) => q.answer === undefined)
                 const isReadOnlyTask = t.intent === "review" || t.intent === "ask"
-                const canAgree =
-                  !t.agreedAt &&
-                  t.status !== "cancelled" &&
-                  openQs.length === 0 &&
-                  (t.status === "done" || t.status === "working" || t.status === "waiting_for_human")
+                const canAgree = !t.agreedAt && openQs.length === 0 && t.status === "done"
                 const stampTargets =
                   (t.intent === "draft" || t.intent === "plan") && t.delivery === "direct" && t.pr === undefined
                     ? [...new Set((t.changed ?? []).filter((id) => Object.hasOwn(P.mechanics, id)))]

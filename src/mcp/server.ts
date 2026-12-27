@@ -722,7 +722,7 @@ export function createMechanicsMcp(ctx: MechanicsMcpContext): { factory: McpServ
         const task = taskId
           ? store.getTask(taskId)
           : (allOldestFirst.find((t) => t.status === "queued") ??
-            allOldestFirst.find((t) => t.agreementPending && t.status !== "cancelled"))
+            allOldestFirst.find((t) => t.agreementPending && t.status === "done"))
         let text: string
         if (!task) {
           text =

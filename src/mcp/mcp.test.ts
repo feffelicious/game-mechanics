@@ -405,6 +405,18 @@ describe("workbench server integration (agreed stamping, agentConnected, disk me
     const created = (await createdRes.json()) as { task: { id: string }; agentConnected: boolean; eventSubscriberActive: boolean }
     expect(created.agentConnected).toBe(false)
     expect(created.eventSubscriberActive).toBe(false)
+    // Agreeing while the task is still working must be refused (409) so agreement is never lost on complete_task.
+    srv.store.claimTask(created.task.id, { agent: "hopper-bot" })
+    const prematureRes = await fetch(`${srv.url}/api/tasks/${created.task.id}/agree`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: "2026-02-12" }),
+    })
+    expect(prematureRes.status).toBe(409)
+    expect(((await prematureRes.json()) as { error: string }).error).toMatch(/while it is working/i)
+    expect(srv.store.getTask(created.task.id)?.agreedAt).toBeUndefined()
+    expect(readFileSync(join(game.root, "docs/mechanics/ice.md"), "utf8")).not.toContain("agreed: 2026-02-12")
+
     srv.store.completeTask(created.task.id, { summary: "Wrote ice plan.", changed: ["ice"] })
 
     const agreeRes = await fetch(`${srv.url}/api/tasks/${created.task.id}/agree`, {

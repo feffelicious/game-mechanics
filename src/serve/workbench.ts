@@ -211,7 +211,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
           const out = store.agreeTask(taskId, on, message)
           const stamped: string[] = []
           let overview: ReturnType<typeof buildOverview> | undefined
-          const targets = localStampTargets(existing)
+          const targets = localStampTargets(out.task)
           if (targets.length > 0) {
             for (const noteId of targets) {
               if (!existsSync(join(repo.root, folder, `${noteId}.md`))) continue

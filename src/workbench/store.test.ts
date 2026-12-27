@@ -16,7 +16,7 @@ describe("WorkbenchStore", () => {
     return { dir, store: new WorkbenchStore(dir) }
   }
   afterEach(() => {
-    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true })
+    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   it("uses Draft PR default for draft/plan and direct default for build/review/ask", () => {
@@ -106,11 +106,15 @@ describe("WorkbenchStore", () => {
     expect(page2.hasMore).toBe(false)
   })
 
-  it("enforces claimTask state transitions and refuses updates/completion on cancelled tasks", () => {
+  it("enforces claimTask and agreeTask state transitions and refuses updates/completion on cancelled tasks", () => {
     const { store } = makeStore()
     const { task } = store.createTask({ intent: "build", title: "Build climb", notes: ["climb"], prompt: "Build it." })
 
+    // Cannot agree before the task is done (queued, working, or waiting_for_human).
+    expect(() => store.agreeTask(task.id, "2026-02-12")).toThrow(/while it is queued/i)
+
     store.claimTask(task.id, { agent: "agent-a" })
+    expect(() => store.agreeTask(task.id, "2026-02-12")).toThrow(/while it is working/i)
     // Re-claiming by the same agent is idempotent.
     expect(store.claimTask(task.id, { agent: "agent-a", branch: "feat/climb" }).branch).toBe("feat/climb")
 
@@ -121,9 +125,13 @@ describe("WorkbenchStore", () => {
     // With force: true, takeover succeeds.
     expect(store.claimTask(task.id, { agent: "agent-b", force: true }).agent).toBe("agent-b")
 
+    store.askQuestion(task.id, { question: "Include stamina?" })
+    expect(() => store.agreeTask(task.id, "2026-02-12")).toThrow(/while it is waiting_for_human/i)
+
     // Completed tasks cannot be re-claimed (even with force) unless agreementPending is set.
     store.completeTask(task.id, { summary: "Done." })
     expect(() => store.claimTask(task.id, { agent: "agent-c", force: true })).toThrow(/already done/i)
+    expect(store.agreeTask(task.id, "2026-02-12").task.agreedAt).toBe("2026-02-12")
 
     // Cancelled tasks cannot be claimed, asked questions, updated, completed, or agreed.
     const { task: t2 } = store.createTask({ intent: "ask", title: "Question", prompt: "Ask." })
@@ -200,7 +208,7 @@ describe("WorkbenchStore", () => {
 
     const lockPath = `${store.file}.lock`
     writeFileSync(lockPath, `${deadPid}\n${Date.now()}\n`, "utf8")
-    const past = new Date(Date.now() - 200)
+    const past = new Date(Date.now() - 350)
     utimesSync(lockPath, past, past)
 
     const started = Date.now()

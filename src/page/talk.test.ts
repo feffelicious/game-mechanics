@@ -1242,26 +1242,59 @@ describe("live local server mode in the page", () => {
 
     expect($("#head").textContent).toContain("1 question waiting")
     expect($(".panel").textContent).toContain("Should ice melt?")
+    expect(button("Agree")).toBeUndefined()
 
-    // Click option "Yes" -> posts answer, then task finishes reporting changed: ["ice"] only (NOT "run").
-    const finishedTask = {
+    // Click option "Yes" -> agent resumes working (still no Agree button while status === "working"!).
+    const workingTask = {
       ...openTask,
-      status: "done" as const,
-      summary: "Drafted ice plan.",
-      changed: ["ice"],
+      status: "working" as const,
       questions: [{ ...openTask.questions[0]!, answer: "Yes", answeredAt: "2026-02-11T12:02:00Z" }],
     }
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: async () => ({ task: finishedTask, agentConnected: true, eventSubscriberActive: true }),
+      json: async () => ({ task: workingTask, agentConnected: true, eventSubscriberActive: true }),
     })
     button("Yes")!.click()
     await settle()
     expect($(".live-msg").textContent).toContain("Answer sent to live agent.")
+    expect(button("Agree")).toBeUndefined()
+    expect(button("Agree & stamp ice")).toBeUndefined()
+
+    // Now simulate a refresh where the task is done reporting changed: ["ice"] only (NOT "run"), plus a direct plan with empty changed.
+    const finishedTask = {
+      ...workingTask,
+      status: "done" as const,
+      summary: "Drafted ice plan.",
+      changed: ["ice"],
+    }
+    const emptyChangedTask = {
+      id: "tsk_3",
+      intent: "plan" as const,
+      delivery: "direct" as const,
+      title: "Plan: Ghost (no files reported)",
+      notes: ["ghost"],
+      prompt: "Plan ghost.",
+      status: "done" as const,
+      summary: "Talked through ghost.",
+      createdAt: "2026-02-11T12:00:00Z",
+      updatedAt: "2026-02-11T12:03:00Z",
+      agent: "hopper-bot",
+      questions: [],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => localP })
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [finishedTask, emptyChangedTask], talk: null, agentConnected: true, eventSubscriberActive: true }),
+    })
+    button("Refresh")!.click()
+    await settle()
     expect($(".panel").textContent).toContain("Answered earlier (1)")
     // Button explicitly names only the changed file that will be stamped!
     expect(button("Agree & stamp ice")).toBeDefined()
+    expect(button("Agree")).toBeDefined()
 
     // Clicking Agree & stamp ice posts /api/tasks/tsk_2/agree and confirms stamped files.
     fetchMock.mockResolvedValueOnce({
@@ -1279,6 +1312,22 @@ describe("live local server mode in the page", () => {
     await settle()
     expect($(".live-msg").textContent).toContain(`Agreed and stamped agreed: ${DAY_} on ice.`)
     expect($(".panel").textContent).toContain("Completed tasks (1)")
+
+    // Clicking Agree on a direct plan with no reported changed files explains why no agreed date was written.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...emptyChangedTask, agreedAt: DAY_ },
+        stamped: [],
+        agentConnected: true,
+        eventSubscriberActive: true,
+      }),
+    })
+    button("Agree")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain(`Agreed (${DAY_}). No agreed date was written because no changed mechanic files were reported.`)
+    expect($(".panel").textContent).toContain("Completed tasks (2)")
   })
 })
 
