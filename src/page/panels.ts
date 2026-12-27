@@ -76,7 +76,7 @@ export type Row = {
 /** Rich plan block ready for rendering (paragraphs, ordered/nested/checkbox list items, preformatted code/tables). */
 export type PlanItem =
   | { k: "p"; bits: Bit[]; is?: "del" | "ins" }
-  | { k: "li"; bits: Bit[]; depth: number; num?: string; checked?: boolean; is?: "del" | "ins" }
+  | { k: "li"; bits: Bit[]; depth: number; num?: string; checked?: boolean; wasMark?: string; is?: "del" | "ins" }
   | { k: "pre"; pieces: Piece[]; lang?: string; table?: true; is?: "del" | "ins" }
 export type Group = {
   title?: string
@@ -903,19 +903,14 @@ function planPanel(s: Shown, path: string): Panel {
   }
   const diffBlocks = (a: PlanBlock[], b: PlanBlock[]): { items: PlanItem[]; edited: boolean } => {
     const keyOf = (blk: PlanBlock) => `${blk.k}\u0000${blk.text}`
-    const aKeys = a.map(keyOf)
-    const bKeys = b.map(keyOf)
-    const aPool = [...a]
-    const bPool = [...b]
-    const take = (pool: PlanBlock[], key: string) => {
-      const i = pool.findIndex((x) => keyOf(x) === key)
-      return i >= 0 ? pool.splice(i, 1)[0]! : undefined
-    }
+    const markOf = (blk: Extract<PlanBlock, { k: "li" }>) => (blk.checked !== undefined ? (blk.checked ? "☑" : "☐") : blk.num ?? "•")
+    let ai = 0
+    let bi = 0
     let edited = false
     const items: PlanItem[] = []
-    for (const [oldK, nowK] of paired(aKeys, bKeys)) {
-      const oldB = oldK !== null ? take(aPool, oldK) : undefined
-      const nowB = nowK !== null ? take(bPool, nowK) : undefined
+    for (const [oldK, nowK] of paired(a.map(keyOf), b.map(keyOf))) {
+      const oldB = oldK !== null ? a[ai++]! : undefined
+      const nowB = nowK !== null ? b[bi++]! : undefined
       if (oldB && nowB && oldB.k === nowB.k) {
         if (oldB.k === "pre" && nowB.k === "pre") {
           const pieces = reworded(oldB.text, nowB.text)
@@ -936,6 +931,7 @@ function planPanel(s: Shown, path: string): Panel {
             depth: nowB.depth,
             ...(nowB.num !== undefined ? { num: nowB.num } : {}),
             ...(nowB.checked !== undefined ? { checked: nowB.checked } : {}),
+            ...(oldB.checked !== nowB.checked ? { wasMark: markOf(oldB) } : {}),
           })
         } else {
           const pieces = reworded(oldB.text, nowB.text)
@@ -958,21 +954,21 @@ function planPanel(s: Shown, path: string): Panel {
     const out: Group[] = []
     const intro = diffBlocks(a.blocks, b.blocks)
     if (intro.items.length > 0) out.push({ blocks: intro.items, ...(intro.edited ? { look: "edited" as const } : {}) })
-    const aSecs = new Map(a.sections.map((sec) => [sec.title, sec]))
-    const bSecs = new Map(b.sections.map((sec) => [sec.title, sec]))
+    let ai = 0
+    let bi = 0
     for (const [oldT, nowT] of paired(
       a.sections.map((sec) => sec.title),
       b.sections.map((sec) => sec.title),
     )) {
-      if (oldT !== null && nowT !== null) {
-        const d = diffBlocks(aSecs.get(oldT)?.blocks ?? [], bSecs.get(nowT)?.blocks ?? [])
-        out.push({ title: nowT, blocks: d.items, ...(d.edited || oldT !== nowT ? { look: "edited" as const } : {}) })
-      } else if (oldT !== null) {
-        const sec = aSecs.get(oldT)!
-        out.push({ title: oldT, is: "del", look: "edited", blocks: sec.blocks.map((blk) => toItem(blk, "del")) })
-      } else if (nowT !== null) {
-        const sec = bSecs.get(nowT)!
-        out.push({ title: nowT, is: "ins", look: "edited", blocks: sec.blocks.map((blk) => toItem(blk, "ins")) })
+      const oldSec = oldT !== null ? a.sections[ai++]! : undefined
+      const nowSec = nowT !== null ? b.sections[bi++]! : undefined
+      if (oldSec && nowSec) {
+        const d = diffBlocks(oldSec.blocks, nowSec.blocks)
+        out.push({ title: nowSec.title, blocks: d.items, ...(d.edited || oldSec.title !== nowSec.title ? { look: "edited" as const } : {}) })
+      } else if (oldSec) {
+        out.push({ title: oldSec.title, is: "del", look: "edited", blocks: oldSec.blocks.map((blk) => toItem(blk, "del")) })
+      } else if (nowSec) {
+        out.push({ title: nowSec.title, is: "ins", look: "edited", blocks: nowSec.blocks.map((blk) => toItem(blk, "ins")) })
       }
     }
     return out

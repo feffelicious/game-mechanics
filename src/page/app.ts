@@ -1596,13 +1596,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           if (b.k === "p") return h("p", { class: b.is ? `pl-${b.is}` : undefined }, b.bits.map(bit))
           if (b.k === "li") {
             const mark = b.checked !== undefined ? (b.checked ? "☑" : "☐") : b.num ?? "•"
+            const mkNode = b.wasMark !== undefined ? [h("del", {}, b.wasMark), h("ins", {}, mark)] : mark
             return h(
               "div",
               {
                 class: ["pl-li", b.is && `pl-${b.is}`].filter(Boolean).join(" "),
                 style: b.depth > 0 ? `margin-left:${b.depth * 18}px` : undefined,
               },
-              h("span", { class: "pl-mk", "aria-hidden": b.checked === undefined && !b.num ? "true" : undefined }, mark),
+              h("span", { class: "pl-mk", "aria-hidden": b.checked === undefined && !b.num && b.wasMark === undefined ? "true" : undefined }, mkNode),
               h("span", { class: "pl-tx" }, b.bits.map(bit)),
             )
           }

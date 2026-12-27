@@ -1115,6 +1115,20 @@ describe("the page", () => {
             { k: "pre" as const, lang: "gd", text: "const MODE = 'new'" },
           ],
         },
+        { title: "Phase", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run new phase one test." }] },
+        { title: "Phase two", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run phase two test." }] },
+      ],
+    }
+    const beforeWithDupes = {
+      ...beforePlan,
+      sections: [
+        ...beforePlan.sections,
+        { title: "Phase", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run old phase one test." }] },
+        { title: "Phase two", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run phase two test." }] },
       ],
     }
     const withPlan: Overview = {
@@ -1122,7 +1136,7 @@ describe("the page", () => {
       plans: { ...P.plans, "docs/plans/1-climb.md": afterPlan },
       changes: P.changes.map((c) =>
         c.number === 18
-          ? { ...c, compared: { ...c.compared, planDiffs: { "docs/plans/1-climb.md": { before: beforePlan, after: afterPlan } } } }
+          ? { ...c, compared: { ...c.compared, planDiffs: { "docs/plans/1-climb.md": { before: beforeWithDupes, after: afterPlan } } } }
           : c,
       ),
     }
@@ -1137,6 +1151,15 @@ describe("the page", () => {
     const items = [...document.querySelectorAll(".pl-li")]
     expect(items[0]!.querySelector(".pl-mk")!.textContent).toBe("1.")
     expect(items[1]!.getAttribute("style")).toContain("margin-left:18px")
-    expect(items[2]!.querySelector(".pl-mk")!.textContent).toBe("☑")
+    expect(items[2]!.querySelector(".pl-mk del")!.textContent).toBe("☐")
+    expect(items[2]!.querySelector(".pl-mk ins")!.textContent).toBe("☑")
+
+    // Duplicate "Tests" sections are paired by position, not collapsed by title Map.
+    const testGroups = [...document.querySelectorAll(".panel .g")].filter((el) => el.querySelector("h3")?.textContent === "Tests")
+    expect(testGroups).toHaveLength(2)
+    expect(testGroups[0]!.querySelector("del")!.textContent).toContain("old")
+    expect(testGroups[0]!.querySelector("ins")!.textContent).toContain("new")
+    expect(testGroups[1]!.textContent).toContain("Run phase two test.")
+    expect(testGroups[1]!.querySelector("del")).toBeNull()
   })
 })
