@@ -239,6 +239,7 @@ export class WorkbenchStore {
   private withLock<T>(fn: () => T): T {
     mkdirSync(dirname(this.file), { recursive: true })
     const deadline = Date.now() + LOCK_TIMEOUT_MS
+    let permRetryStart: number | undefined
     while (true) {
       let fd: number | undefined
       try {
@@ -257,8 +258,12 @@ export class WorkbenchStore {
         }
         const code = (e as NodeJS.ErrnoException).code
         // On Windows, opening a lockfile that another process just unlinked (pending delete) throws EPERM/EACCES/EBUSY.
-        if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw e
+        // Only retry EPERM/EACCES on Windows and cap consecutive retries at 500ms so a read-only .git fails fast.
+        const retryablePerm =
+          code === "EBUSY" || (process.platform === "win32" && (code === "EPERM" || code === "EACCES"))
+        if (code !== "EEXIST" && !retryablePerm) throw e
         if (code === "EEXIST") {
+          permRetryStart = undefined
           try {
             const st = statSync(this.lockFile)
             const age = Date.now() - st.mtimeMs
@@ -285,6 +290,9 @@ export class WorkbenchStore {
             // lock vanished right now; retry immediately
             continue
           }
+        } else {
+          permRetryStart ??= Date.now()
+          if (Date.now() - permRetryStart >= 500) throw e
         }
         if (Date.now() >= deadline) {
           throw new Error("Timed out waiting for workbench lock.")
@@ -789,6 +797,36 @@ export class WorkbenchStore {
           ...(task.pr !== undefined ? { pr: task.pr } : {}),
           ...(task.branch !== undefined ? { branch: task.branch } : {}),
           ...(message?.trim() ? { message: message.trim() } : {}),
+        },
+        now,
+      )
+      return { task, event }
+    })
+  }
+
+  resendAgreement(taskId: string): { task: WorkbenchTask; event: WorkbenchEvent } {
+    return this.mutate((data) => {
+      const task = data.tasks.find((t) => t.id === taskId)
+      if (!task) throw Object.assign(new Error(`Task "${taskId}" not found.`), { status: 404 })
+      if (!task.agreementPending || !task.agreedAt || task.status === "cancelled") {
+        throw Object.assign(new Error(`Task "${taskId}" has no pending PR agreement to send again.`), { status: 409 })
+      }
+      const now = new Date().toISOString()
+      task.status = "done"
+      delete task.agent
+      task.updatedAt = now
+      task.updates.push({ at: now, by: "human", kind: "status", message: `Agreement (${task.agreedAt}) sent again for agent pickup.` })
+      const event = this.pushEvent(
+        data,
+        "task.agreed",
+        {
+          taskId: task.id,
+          intent: task.intent,
+          agreedOn: task.agreedAt,
+          resend: true,
+          notes: task.notes,
+          ...(task.pr !== undefined ? { pr: task.pr } : {}),
+          ...(task.branch !== undefined ? { branch: task.branch } : {}),
         },
         now,
       )

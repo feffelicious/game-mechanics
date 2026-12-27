@@ -239,4 +239,49 @@ describe("WorkbenchStore", () => {
     expect(data.nextSeq).toBe(61)
     expect(new Set(data.tasks.map((t) => t.title)).size).toBe(60)
   })
+
+  it("re-queues a claimed pending PR agreement via resendAgreement and refuses tasks without one", () => {
+    const { store } = makeStore()
+    const { task } = store.createTask({ intent: "plan", delivery: "draft-pr", title: "Plan ice", notes: ["ice"], prompt: "Plan it." })
+    store.completeTask(task.id, { summary: "Opened PR.", pr: 42 })
+    expect(() => store.resendAgreement(task.id)).toThrow(/no pending PR agreement/i)
+
+    store.agreeTask(task.id, "2026-02-12", "Ship it.")
+    const claimed = store.claimTask(task.id, { agent: "dropped-bot" })
+    expect(claimed.status).toBe("working")
+    expect(claimed.agent).toBe("dropped-bot")
+
+    const { task: resent, event } = store.resendAgreement(task.id)
+    expect(resent.status).toBe("done")
+    expect(resent.agent).toBeUndefined()
+    expect(resent.agreementPending).toBe(true)
+    expect(resent.agreedAt).toBe("2026-02-12")
+    expect(event.name).toBe("task.agreed")
+    expect(event.data["resend"]).toBe(true)
+    expect(event.data["agreedOn"]).toBe("2026-02-12")
+
+    // Another agent can now claim cleanly without force: true.
+    const nextClaim = store.claimTask(task.id, { agent: "fresh-bot" })
+    expect(nextClaim.status).toBe("working")
+    expect(nextClaim.agent).toBe("fresh-bot")
+  })
+
+  it("fails fast instead of stalling 10s when the workbench directory is read-only", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return
+    const { chmodSync } = await import("node:fs")
+    const { dir, store } = makeStore()
+    chmodSync(dir, 0o555)
+    try {
+      const started = Date.now()
+      expect(() => store.createTask({ intent: "ask", title: "Blocked", prompt: "Should fail fast." })).toThrow()
+      expect(Date.now() - started).toBeLessThan(1000)
+
+      // Heartbeat writes swallow errors and must also return promptly rather than stalling.
+      const hbStart = Date.now()
+      store.touchMcpClient(Date.now() + 10_000)
+      expect(Date.now() - hbStart).toBeLessThan(1000)
+    } finally {
+      chmodSync(dir, 0o755)
+    }
+  })
 })

@@ -1328,6 +1328,56 @@ describe("live local server mode in the page", () => {
     await settle()
     expect($(".live-msg").textContent).toContain(`Agreed (${DAY_}). No agreed date was written because no changed mechanic files were reported.`)
     expect($(".panel").textContent).toContain("Completed tasks (2)")
+
+    // A claimed pending-PR agreement (status: "working", agreementPending: true) offers "Send again" to re-queue pickup.
+    const stuckPrTask = {
+      id: "tsk_4",
+      intent: "plan" as const,
+      delivery: "draft-pr" as const,
+      title: "Plan: Wall climb",
+      notes: ["climb"],
+      prompt: "Plan climb.",
+      status: "working" as const,
+      pr: 42,
+      agent: "dropped-bot",
+      agreedAt: "2026-02-09",
+      agreementPending: true,
+      createdAt: "2026-02-09T12:00:00Z",
+      updatedAt: "2026-02-09T12:05:00Z",
+      questions: [],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => localP })
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [stuckPrTask], talk: null, agentConnected: false, eventSubscriberActive: false }),
+    })
+    button("Refresh")!.click()
+    await settle()
+    expect(button("Send again")).toBeDefined()
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...stuckPrTask, status: "done", agent: undefined },
+        stamped: [],
+        agentConnected: false,
+        eventSubscriberActive: false,
+      }),
+    })
+    button("Send again")!.click()
+    await settle()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/tasks/tsk_4/agree",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ resend: true }),
+      }),
+    )
+    expect($(".live-msg").textContent).toContain("Agreement recorded for PR #42 — run work_on_next_task in your agent to stamp Agreed: 2026-02-09.")
+    expect(button("Send again")).toBeUndefined()
   })
 })
 

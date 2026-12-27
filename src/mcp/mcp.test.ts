@@ -210,9 +210,20 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
       expect(agreeText).toContain("Agreed: 2026-02-12")
       expect(agreeText).toContain("pull request #42")
 
-      // Agent claims and completes the pending PR agreement -> clears agreementPending and fetches PRs.
-      const claimAgreed = await client.callTool({ name: "claim_task", arguments: { taskId: task.id, agent: "other-bot" } })
+      // Agent claims the pending PR agreement -> work_on_next_task skips it while working; resendAgreement returns it for pickup!
+      const claimAgreed = await client.callTool({ name: "claim_task", arguments: { taskId: task.id, agent: "dropped-bot" } })
       expect(claimAgreed.isError).not.toBe(true)
+      const whileClaimed = await client.getPrompt({ name: "work_on_next_task" })
+      expect((whileClaimed.messages[0]?.content as { text: string }).text).toContain("no queued workbench tasks")
+
+      store.resendAgreement(task.id)
+      const resentPrompt = await client.getPrompt({ name: "work_on_next_task" })
+      const resentText = (resentPrompt.messages[0]?.content as { text: string }).text
+      expect(resentText).toContain("Agreed: 2026-02-12")
+      expect(resentText).toContain("pull request #42")
+
+      const reclaimAgreed = await client.callTool({ name: "claim_task", arguments: { taskId: task.id, agent: "other-bot" } })
+      expect(reclaimAgreed.isError).not.toBe(true)
       await client.callTool({ name: "complete_task", arguments: { taskId: task.id, summary: "Stamped Agreed: 2026-02-12 on PR #42." } })
       expect(store.getTask(task.id)?.agreementPending).toBeUndefined()
       expect(refreshCalls.at(-1)).toEqual({ fetch: true })
@@ -418,6 +429,19 @@ describe("workbench server integration (agreed stamping, agentConnected, disk me
     expect(prAgreed.stamped).toEqual([])
     expect(prAgreed.task.agreementPending).toBe(true)
     expect(readFileSync(join(game.root, "docs/mechanics/ghost.md"), "utf8")).not.toContain("agreed: 2026-02-12")
+    // Claiming and re-sending via HTTP restores status=done so work_on_next_task picks it up again.
+    srv.store.claimTask(prTask.task.id, { agent: "dropped-bot" })
+    const prResentRes = await fetch(`${srv.url}/api/tasks/${prTask.task.id}/agree`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resend: true }),
+    })
+    expect(prResentRes.status).toBe(200)
+    const prResent = (await prResentRes.json()) as { stamped: string[]; task: { status: string; agreementPending?: boolean; agent?: string } }
+    expect(prResent.stamped).toEqual([])
+    expect(prResent.task.status).toBe("done")
+    expect(prResent.task.agreementPending).toBe(true)
+    expect(prResent.task.agent).toBeUndefined()
 
     // 3. A direct `plan` task with notes ["ice", "run"] where agent only changed ["ice"] stamps ONLY `ice` (not `run`).
     const createdRes = await fetch(`${srv.url}/api/tasks`, {

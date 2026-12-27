@@ -201,6 +201,12 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
           return true
         }
         if (action === "agree") {
+          if (body["resend"] === true) {
+            const out = store.resendAgreement(taskId)
+            broadcast("tasks", { reason: "agreed", taskId })
+            sendJson(200, { ...out, stamped: [], ...agentFlags() })
+            return true
+          }
           const on = typeof body["on"] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body["on"]) ? body["on"] : new Date().toISOString().slice(0, 10)
           const message = typeof body["message"] === "string" ? body["message"] : undefined
           const existing = store.getTask(taskId)

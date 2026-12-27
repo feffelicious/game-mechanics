@@ -918,12 +918,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       page.live.notice = undefined
       void apiJson<{ task: TaskView; stamped?: string[]; overview?: Overview; agentConnected?: boolean; eventSubscriberActive?: boolean }>(
         `/api/tasks/${encodeURIComponent(deed.taskId)}/agree`,
-        { method: "POST", body: JSON.stringify({ on }) },
+        { method: "POST", body: JSON.stringify(deed.resend ? { resend: true } : { on }) },
       )
         .then((res) => {
+          const agreedDate = res.task.agreedAt ?? on
           if (res.task.pr !== undefined) {
             store.change((talk) => {
-              talk.agreed[res.task.pr!] = on
+              talk.agreed[res.task.pr!] = agreedDate
             })
           }
           if (page.live) {
@@ -936,18 +937,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               res.task.pr === undefined
             page.live.notice =
               res.stamped && res.stamped.length > 0
-                ? `Agreed and stamped agreed: ${on} on ${res.stamped.join(", ")}.`
+                ? `Agreed and stamped agreed: ${agreedDate} on ${res.stamped.join(", ")}.`
                 : res.task.agreementPending
                   ? res.eventSubscriberActive
                     ? `Agreement sent to live agent${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""}.`
-                    : `Agreement recorded${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""} — run work_on_next_task in your agent to stamp Agreed: ${on}.`
+                    : `Agreement recorded${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""} — run work_on_next_task in your agent to stamp Agreed: ${agreedDate}.`
                   : isDirectDocTask
                     ? (res.task.changed?.length ?? 0) === 0
-                      ? `Agreed (${on}). No agreed date was written because no changed mechanic files were reported.`
-                      : `Agreed (${on}). No agreed date was written because none of the reported files matched a mechanic note on disk.`
+                      ? `Agreed (${agreedDate}). No agreed date was written because no changed mechanic files were reported.`
+                      : `Agreed (${agreedDate}). No agreed date was written because none of the reported files matched a mechanic note on disk.`
                     : res.task.intent === "review" || res.task.intent === "ask"
-                      ? `Marked done (${on}).`
-                      : `Agreed (${on}).`
+                      ? `Marked done (${agreedDate}).`
+                      : `Agreed (${agreedDate}).`
           }
           if (res.overview) applyOverview(res.overview)
           else draw()
@@ -2504,6 +2505,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                             onclick: (e: MouseEvent) => act({ do: "agreeTask", taskId: t.id }, e.currentTarget as HTMLElement),
                           },
                           agreeLabel,
+                        ),
+                      t.agreementPending &&
+                        t.status === "working" &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "opt",
+                            onclick: (e: MouseEvent) =>
+                              act({ do: "agreeTask", taskId: t.id, resend: true }, e.currentTarget as HTMLElement),
+                          },
+                          "Send again",
                         ),
                       t.status !== "done" &&
                         t.status !== "cancelled" &&

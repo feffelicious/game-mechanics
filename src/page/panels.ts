@@ -58,7 +58,7 @@ export type Deed =
   | { do: "sendTask" }
   | { do: "copyTask" }
   | { do: "answerTask"; taskId: string; questionId: string; answer: string }
-  | { do: "agreeTask"; taskId: string }
+  | { do: "agreeTask"; taskId: string; resend?: boolean }
   | { do: "replyTask"; taskId: string; cancel?: boolean }
   | { do: "toggleRemark"; id: string }
 /** `on`: one of a few to choose from, and whether it is chosen. */
