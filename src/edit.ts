@@ -3,6 +3,7 @@
  * date, and adding a new `idea` stub. Pure text transforms are exported for unit tests; disk writers validate inputs and
  * refuse to break existing files or write outside the project.
  */
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { onDisk } from "./files.ts"
@@ -15,6 +16,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** Detect whether a file uses CRLF so we keep its line endings intact on Windows. */
 const eolOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n")
+
+/** Stable content hash (LF-normalized) for detecting stale roadmap reorder requests. */
+export const roadmapHashOf = (text: string): string =>
+  createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex")
 
 /** Turn an arbitrary idea name into a clean kebab-case file id. */
 export function slugOf(name: string): string {
@@ -60,21 +65,39 @@ export function setAgreedInText(text: string, date: string | null): string {
 /**
  * Reorder the numbered entries of a roadmap markdown file, preserving any intro before them, continuation lines and
  * indented paragraphs inside each entry, every intervening line (blank lines, headings, bullets, comments) between slots,
- * and any lists or notes after them. `order` is a permutation of `0..N-1` (zero-based indices of the existing numbered
- * entries in their new order).
+ * and any trailing lists or notes after them (stopping before any separate numbered list that restarts at `1.` after a
+ * section heading, bullet list, or paragraph). `order` is a permutation of `0..N-1`.
  */
 export function reorderRoadmapText(text: string, order: number[]): string {
   const eol = eolOf(text)
   const lines = text.split(/\r?\n/)
-  type Entry = { start: number; end: number; delim: string; lines: string[] }
+  type Entry = { start: number; end: number; num: number; delim: string; lines: string[] }
   const entries: Entry[] = []
+  let sawBreak = false
+  let fenced = false
   let i = 0
   while (i < lines.length) {
-    const m = /^(\d+)([.)])(\s+.*)$/.exec(lines[i]!)
-    if (!m) {
+    const line = lines[i]!
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      fenced = !fenced
+      if (entries.length > 0) sawBreak = true
       i++
       continue
     }
+    if (fenced) {
+      i++
+      continue
+    }
+    const m = /^(\d+)([.)])(\s+.*)$/.exec(line)
+    if (!m) {
+      if (entries.length > 0 && line.trim() !== "") sawBreak = true
+      i++
+      continue
+    }
+    const num = Number(m[1])
+    // A numbered list restarting at 1 after a heading, bullet list, or prose belongs to another section.
+    if (entries.length > 0 && sawBreak && num === 1) break
+    sawBreak = false
     const start = i
     const delim = m[2]!
     const body = [m[3]!]
@@ -91,11 +114,11 @@ export function reorderRoadmapText(text: string, order: number[]): string {
         }
         break
       }
-      if (/^\d+[.)]\s+/.test(l) || /^[-*+]\s+/.test(l) || /^#/.test(l)) break
+      if (/^\d+[.)]\s+/.test(l) || /^[-*+]\s+/.test(l) || /^#/.test(l) || /^\s*(?:```|~~~)/.test(l)) break
       body.push(l)
       i++
     }
-    entries.push({ start, end: i, delim, lines: body })
+    entries.push({ start, end: i, num, delim, lines: body })
   }
   if (entries.length === 0) throw new Error("Roadmap has no numbered entries to reorder.")
   if (order.length !== entries.length) throw new Error(`Expected ${entries.length} positions, got ${order.length}.`)
@@ -106,12 +129,14 @@ export function reorderRoadmapText(text: string, order: number[]): string {
     }
     seen.add(idx)
   }
+  const allOne = entries.length > 1 && entries.every((e) => e.num === 1)
   const out: string[] = [...lines.slice(0, entries[0]!.start)]
   for (let pos = 0; pos < entries.length; pos++) {
     if (pos > 0) out.push(...lines.slice(entries[pos - 1]!.end, entries[pos]!.start))
     const e = entries[order[pos]!]!
     const [head, ...rest] = e.lines
-    out.push(`${pos + 1}${e.delim}${head!}`, ...rest)
+    const label = allOne ? 1 : pos + 1
+    out.push(`${label}${e.delim}${head!}`, ...rest)
   }
   out.push(...lines.slice(entries[entries.length - 1]!.end))
   return out.join(eol)
@@ -165,13 +190,19 @@ export function setMechanicAgreed(root: string, folder: string, id: string, date
   return { file: rel, ...(date !== null ? { agreed: date } : {}) }
 }
 
-/** Reorder numbered items in the configured roadmap file on disk. */
-export function reorderRoadmap(root: string, folder: string, order: number[]): { file: string } {
+/** Reorder numbered items in the configured roadmap file on disk. Rejects stale edits with HTTP 409 when `expectedHash` differs. */
+export function reorderRoadmap(root: string, folder: string, order: number[], expectedHash?: string): { file: string } {
   const config = readConfig(root, folder)
   if (!config.roadmap) throw new Error("No roadmap file is configured in config.json.")
   const full = insideRoot(root, config.roadmap)
   if (!existsSync(full)) throw new Error(`Roadmap file is missing: ${config.roadmap}`)
   const before = readFileSync(full, "utf8")
+  if (expectedHash !== undefined && roadmapHashOf(before) !== expectedHash) {
+    throw Object.assign(
+      new Error("Roadmap changed on disk since this page loaded. Refreshed — please try your reorder again."),
+      { status: 409 },
+    )
+  }
   const after = reorderRoadmapText(before, order)
   writeFileSync(full, after, "utf8")
   return { file: config.roadmap }

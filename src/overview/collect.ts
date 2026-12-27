@@ -1,4 +1,5 @@
 /** Everything the page shows, from the main branch, its history and the open changes. */
+import { roadmapHashOf } from "../edit.ts"
 import { holds, inCommit, onDisk, type Files } from "../files.ts"
 import { CONFIG, findIn, loadAndCheck } from "../load.ts"
 import { parseMechanic } from "../parse.ts"
@@ -334,6 +335,7 @@ export function collect(asked: Asked): Overview {
     mechanics: now.mechanics,
     ...(hasPlans ? { plans: now.plans } : {}),
     roadmap: road.rows,
+    ...(now.roadmap !== undefined ? { roadmapHash: roadmapHashOf(now.roadmap) } : {}),
     todo: road.todo,
     problems: now.problems.map((x) => ({ ...idOf(x.file), ...x })),
     owned: Object.values(config.owned).map((g) => g.what),

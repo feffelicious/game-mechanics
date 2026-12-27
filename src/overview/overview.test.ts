@@ -250,10 +250,33 @@ describe("reading what people wrote", () => {
       "[a](#ice) [b](docs/plans/x.md#y) [c](https://x.y) [d](docs/mechanics/gone.md)",
     )
   })
-  it("reads a roadmap entry of several lines", () => {
+  it("reads a roadmap entry of several lines, assigns monotonic numbers to all-1. lists, and skips later numbered lists", () => {
     const { rows, todo } = roadmapOf("1. [Ice](ice.md)\n   on every\n   level.\n", "docs/mechanics", new Set(["ice"]))
     expect(rows).toEqual([{ number: 1, id: "ice", note: "On every level." }])
     expect(todo).toEqual([])
+
+    const allOnes = [
+      "# Roadmap",
+      "",
+      "1. **Play it.**",
+      "1. [Wall climb](climb.md)",
+      "1. [Ice](ice.md)",
+      "",
+      "## Rules",
+      "",
+      "1. Never break saves.",
+      "2. Keep notes short.",
+      "",
+      "Not mechanics:",
+      "- A name for the cat.",
+    ].join("\n")
+    const parsed = roadmapOf(allOnes, "docs/mechanics", new Set(["climb", "ice"]))
+    expect(parsed.rows.map((r) => [r.number, r.id ?? r.title])).toEqual([
+      [1, "Play it"],
+      [2, "climb"],
+      [3, "ice"],
+    ])
+    expect(parsed.todo).toEqual([{ title: "Not mechanics", text: [], points: ["A name for the cat."] }])
   })
   it("preserves code blocks, tables, numbered steps, nested items, and checkboxes in plans", () => {
     const md = [

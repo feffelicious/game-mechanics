@@ -186,6 +186,8 @@ export type Overview = {
   /** Parsed plan documents by repo-relative path, for inline reading and diffing. */
   plans?: Record<string, PlanDoc>
   roadmap: RoadmapRow[]
+  /** SHA-256 of the roadmap file (LF-normalized), used to reject stale reorder edits. */
+  roadmapHash?: string
   todo: Section[]
   problems: { id?: string; file: string; say: string }[]
   /** What the check compares with the code: the config's words for what must have one owner. */

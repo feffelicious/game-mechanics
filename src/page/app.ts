@@ -185,10 +185,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       ...(init?.headers as Record<string, string> | undefined),
     }
     const res = await fetch(url, { ...init, ...(Object.keys(headers).length > 0 ? { headers } : {}) })
-    const body = (await res.json().catch(() => ({}))) as T & { error?: string | { message?: string } }
+    const body = (await res.json().catch(() => ({}))) as T & { error?: string | { message?: string }; overview?: Overview }
     if (!res.ok) {
       const msg = typeof body.error === "string" ? body.error : body.error?.message
-      throw new Error(msg ?? `Request failed (${res.status}).`)
+      throw Object.assign(new Error(msg ?? `Request failed (${res.status}).`), {
+        status: res.status,
+        ...(body.overview ? { overview: body.overview } : {}),
+      })
     }
     return body
   }
@@ -607,12 +610,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       page.live.notice = undefined
       void apiJson<{ overview: Overview }>("/api/edit/roadmap", {
         method: "POST",
-        body: JSON.stringify({ order }),
+        body: JSON.stringify({ order, ...(P.roadmapHash ? { expectedHash: P.roadmapHash } : {}) }),
       })
         .then((res) => applyOverview(res.overview))
         .catch((e) => {
-          if (page.live) page.live.error = (e as Error).message
-          draw()
+          const err = e as Error & { overview?: Overview }
+          if (page.live) page.live.error = err.message
+          if (err.overview) applyOverview(err.overview)
+          else draw()
         })
       return
     }

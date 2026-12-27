@@ -1,7 +1,16 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { createIdeaMechanic, ideaMarkdown, reorderRoadmap, reorderRoadmapText, setAgreedInText, setMechanicAgreed, slugOf } from "./edit.ts"
+import {
+  createIdeaMechanic,
+  ideaMarkdown,
+  reorderRoadmap,
+  reorderRoadmapText,
+  roadmapHashOf,
+  setAgreedInText,
+  setMechanicAgreed,
+  slugOf,
+} from "./edit.ts"
 import { hopper, type Hopper } from "./overview/hopper.fixture.ts"
 
 describe("owner file edits", () => {
@@ -82,9 +91,43 @@ describe("owner file edits", () => {
         "",
       ].join("\n"),
     )
+
+    // Leaves a separate numbered list under a later heading completely untouched.
+    const withSecondList = [
+      "# Roadmap",
+      "",
+      "1. **Play it.**",
+      "2. [Wall climb](climb.md)",
+      "",
+      "## Rules",
+      "",
+      "1. Never break saves.",
+      "2. Keep notes short.",
+      "",
+    ].join("\n")
+    expect(reorderRoadmapText(withSecondList, [1, 0])).toBe(
+      [
+        "# Roadmap",
+        "",
+        "1. [Wall climb](climb.md)",
+        "2. **Play it.**",
+        "",
+        "## Rules",
+        "",
+        "1. Never break saves.",
+        "2. Keep notes short.",
+        "",
+      ].join("\n"),
+    )
+
+    // Supports markdown all-1. ordered lists and keeps their 1. style intact.
+    const allOnes = "# Roadmap\n\n1. **Play it.**\n1. [Wall climb](climb.md)\n1. [Ice](ice.md)\n"
+    expect(reorderRoadmapText(allOnes, [1, 2, 0])).toBe(
+      "# Roadmap\n\n1. [Wall climb](climb.md)\n1. [Ice](ice.md)\n1. **Play it.**\n",
+    )
   })
 
-  it("writes agreed, roadmap order, and new idea stubs on disk safely", () => {
+  it("writes agreed, roadmap order, and new idea stubs on disk safely, rejecting stale roadmap hashes with 409", () => {
     const g = make()
     const stamped = setMechanicAgreed(g.root, "docs/mechanics", "ice", "2026-03-10")
     expect(stamped).toEqual({ file: "docs/mechanics/ice.md", agreed: "2026-03-10" })
@@ -93,9 +136,30 @@ describe("owner file edits", () => {
     setMechanicAgreed(g.root, "docs/mechanics", "ice", null)
     expect(readFileSync(join(g.root, "docs/mechanics/ice.md"), "utf8")).not.toContain("agreed:")
 
-    reorderRoadmap(g.root, "docs/mechanics", [1, 0, 2])
-    const road = readFileSync(join(g.root, "docs/mechanics/roadmap.md"), "utf8")
+    const roadPath = join(g.root, "docs/mechanics/roadmap.md")
+    const origText = readFileSync(roadPath, "utf8")
+    const origHash = roadmapHashOf(origText)
+    // LF and CRLF yield the same roadmap hash.
+    expect(roadmapHashOf(origText.replaceAll("\n", "\r\n"))).toBe(origHash)
+
+    reorderRoadmap(g.root, "docs/mechanics", [1, 0, 2], origHash)
+    const road = readFileSync(roadPath, "utf8")
     expect(road).toContain("1. [Wall climb](climb.md), for everyone.\n2. **Play it.**")
+
+    // Reusing the old hash after the file changed fails with HTTP 409 status without touching the file.
+    let err: (Error & { status?: number }) | undefined
+    try {
+      reorderRoadmap(g.root, "docs/mechanics", [0, 1, 2], origHash)
+    } catch (e) {
+      err = e as Error & { status?: number }
+    }
+    expect(err?.status).toBe(409)
+    expect(readFileSync(roadPath, "utf8")).toBe(road)
+
+    // External modification also invalidates the current hash.
+    const currentHash = roadmapHashOf(road)
+    writeFileSync(roadPath, `${road}\n- Extra note.\n`, "utf8")
+    expect(() => reorderRoadmap(g.root, "docs/mechanics", [0, 1, 2], currentHash)).toThrow(/changed on disk/)
 
     const created = createIdeaMechanic(g.root, "docs/mechanics", {
       name: "Grapple hook",

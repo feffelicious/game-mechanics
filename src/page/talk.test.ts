@@ -868,10 +868,11 @@ describe("live local server mode in the page", () => {
     vi.useRealTimers()
   })
 
-  it("reorders multi-mechanic roadmap entries using unique entry count and surfaces API errors visibly", async () => {
+  it("reorders multi-mechanic roadmap entries using unique entry count and refreshes on 409 conflict", async () => {
     const localP = game.ask({ includeLocal: true, source: "local" })
     // Hopper's roadmap has 4 rows for 3 numbered entries (#3 names both ice and ghost).
     expect(localP.roadmap.length).toBe(4)
+    expect(localP.roadmapHash).toBeTruthy()
 
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -889,21 +890,43 @@ describe("live local server mode in the page", () => {
       "/api/edit/roadmap",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ order: [0, 2, 1] }),
+        body: JSON.stringify({ order: [0, 2, 1], expectedHash: localP.roadmapHash }),
       }),
     )
 
-    // When the server rejects an edit, the error banner renders directly inside What's next.
+    // When the server rejects a stale edit with 409 + fresh overview, the list refreshes AND the error alert stays visible.
+    const freshP: Overview = {
+      ...localP,
+      roadmapHash: "fresh-hash",
+      roadmap: [
+        { number: 1, id: "climb", note: "First now." },
+        { number: 2, id: "ice", note: "Second now." },
+      ],
+    }
     fetchMock.mockResolvedValueOnce({
       ok: false,
-      status: 400,
-      json: async () => ({ error: "Roadmap changed on disk." }),
+      status: 409,
+      json: async () => ({ error: "Roadmap changed on disk.", overview: freshP }),
     })
     const moveDown = shown("button").find((b) => (b.getAttribute("aria-label") ?? "").endsWith("down"))
     expect(moveDown).toBeDefined()
     moveDown!.click()
     await settle()
     expect($(".live-msg[role='alert']").textContent).toContain("Roadmap changed on disk.")
+    // Refreshed roadmap is now shown (2 entries instead of 3, so "Move Ice up" moves index 1 -> 0 with freshHash).
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ file: "docs/mechanics/roadmap.md", overview: freshP }),
+    })
+    shown("button").find((b) => b.getAttribute("aria-label") === "Move Ice up")!.click()
+    await settle()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/edit/roadmap",
+      expect.objectContaining({
+        body: JSON.stringify({ order: [1, 0], expectedHash: "fresh-hash" }),
+      }),
+    )
   })
 
   it("hides local edit controls while viewing main, and enables them again on local", async () => {

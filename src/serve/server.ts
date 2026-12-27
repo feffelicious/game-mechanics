@@ -46,6 +46,7 @@ export type ServeOptions = {
       buildOverview: (source: "main" | "local") => Overview
       broadcast: (event: string, payload?: Record<string, unknown>) => void
       clearCache: () => void
+      noteWritten: (relPath: string, content?: string) => void
     },
   ) => Promise<boolean> | boolean
   onOwnerEdit?: (kind: "agreed" | "roadmap" | "idea", detail: Record<string, unknown>) => void
@@ -109,7 +110,9 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
   const host = options.host ?? "127.0.0.1"
   const say = options.say ?? (() => {})
   const repo = new Repo(options.root)
-  const own = resolve(repo.root, repo.git("rev-parse", "--git-common-dir").trim(), "mechanics")
+  const gitDir = resolve(repo.root, repo.git("rev-parse", "--git-dir").trim())
+  const gitCommonDir = resolve(repo.root, repo.git("rev-parse", "--git-common-dir").trim())
+  const own = join(gitCommonDir, "mechanics")
   const page = repo.page()
 
   let pulls: Pull[] | undefined = options.pulls
@@ -217,11 +220,25 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
     broadcast("overview", { fetched: !!opts.fetch })
   }
 
-  // ── Watch mechanics, plans, and game code files ──────────────────────────────────────────────────────────────────
+  // ── Watch mechanics, plans, game code, and git metadata (commits / branch switches) ──────────────────────────────
   const watchers: FSWatcher[] = []
   let watchTimer: ReturnType<typeof setTimeout> | undefined
   let pendingPaths = new Set<string>()
-  let suppressUntil = 0
+  let pendingGit = false
+  /** Exact content written by our own API endpoints, so OS watch echoes never trigger a duplicate rebuild. */
+  const writtenByUs = new Map<string, string>()
+  const noteWritten = (relPath: string, content?: string) => {
+    const norm = relPath.replaceAll("\\", "/").replace(/^\.\//, "")
+    if (content !== undefined) {
+      writtenByUs.set(norm, content)
+      return
+    }
+    try {
+      writtenByUs.set(norm, readFileSync(join(repo.root, norm), "utf8"))
+    } catch {
+      writtenByUs.delete(norm)
+    }
+  }
   const cfg = readConfig(repo.root, folder)
   const gameRe = cfg?.game_code ? new RegExp(cfg.game_code) : undefined
   const plansDir = cfg?.plans?.folder
@@ -240,20 +257,38 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
     if (gameRe && gameRe.test(norm)) return true
     return false
   }
-  const scheduleOverviewRefresh = (rel?: string) => {
-    if (Date.now() < suppressUntil) return
-    if (rel !== undefined) {
-      if (!isRelevant(rel)) return
-      pendingPaths.add(rel.replaceAll("\\", "/"))
-    }
+  const flushWatch = () => {
     clearTimeout(watchTimer)
     watchTimer = setTimeout(() => {
       const files = [...pendingPaths]
+      const gitChanged = pendingGit
       pendingPaths = new Set()
+      pendingGit = false
       cache.clear()
-      options.onFilesChanged?.(files)
-      broadcast("overview", { reason: "files", files })
+      if (files.length > 0) options.onFilesChanged?.(files)
+      broadcast("overview", { reason: gitChanged && files.length === 0 ? "git" : "files", files })
     }, 180)
+  }
+  const scheduleOverviewRefresh = (rel?: string) => {
+    if (rel !== undefined) {
+      const norm = rel.replaceAll("\\", "/").replace(/^\.\//, "")
+      if (!isRelevant(norm)) return
+      const expected = writtenByUs.get(norm)
+      if (expected !== undefined) {
+        try {
+          if (readFileSync(join(repo.root, norm), "utf8") === expected) return
+        } catch {
+          // file removed or unreadable -> treat as external change
+        }
+        writtenByUs.delete(norm)
+      }
+      pendingPaths.add(norm)
+    }
+    flushWatch()
+  }
+  const scheduleGitRefresh = () => {
+    pendingGit = true
+    flushWatch()
   }
 
   let recursiveOk = false
@@ -287,6 +322,56 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
     }
   }
 
+  // Watch git HEAD, index, packed-refs, and refs so commits and branch switches refresh automatically.
+  const GIT_META_FILES = new Set(["HEAD", "index", "packed-refs", "MERGE_HEAD", "REBASE_HEAD"])
+  const watchGitMeta = (dir: string, allowed: ReadonlySet<string>) => {
+    if (!existsSync(dir)) return
+    try {
+      const w = watch(dir, (_ev, name) => {
+        if (!name) return
+        const base = String(name).replaceAll("\\", "/")
+        if (allowed.has(base)) scheduleGitRefresh()
+      })
+      w.on("error", () => {})
+      watchers.push(w)
+    } catch {
+      // ignore unsupported dirs
+    }
+  }
+  watchGitMeta(gitDir, GIT_META_FILES)
+  if (gitCommonDir !== gitDir) watchGitMeta(gitCommonDir, new Set(["packed-refs"]))
+  const refsDir = join(gitCommonDir, "refs")
+  if (existsSync(refsDir)) {
+    let refsRecursive = false
+    try {
+      const w = watch(refsDir, { recursive: true }, (_ev, name) => {
+        if (!name || String(name).endsWith(".lock")) return
+        scheduleGitRefresh()
+      })
+      w.on("error", () => {})
+      watchers.push(w)
+      refsRecursive = true
+    } catch {
+      refsRecursive = false
+    }
+    if (!refsRecursive) {
+      for (const sub of ["heads", "remotes"]) {
+        const full = join(refsDir, sub)
+        if (!existsSync(full)) continue
+        try {
+          const w = watch(full, (_ev, name) => {
+            if (name && String(name).endsWith(".lock")) return
+            scheduleGitRefresh()
+          })
+          w.on("error", () => {})
+          watchers.push(w)
+        } catch {
+          // ignore unsupported dirs
+        }
+      }
+    }
+  }
+
   // ── HTTP Server ──────────────────────────────────────────────────────────────────────────────────────────────────
   let boundUrl = ""
 
@@ -307,6 +392,7 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
           buildOverview,
           broadcast,
           clearCache: () => cache.clear(),
+          noteWritten,
         })
         if (handled) return
       }
@@ -364,8 +450,8 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
         const body = await readJsonBody(req)
         const id = String(body["id"] ?? "")
         const date = body["date"] === null ? null : String(body["date"] ?? "")
-        suppressUntil = Date.now() + 350
         const resEdit = setMechanicAgreed(repo.root, folder, id, date)
+        noteWritten(resEdit.file)
         options.onOwnerEdit?.("agreed", { file: resEdit.file, note: id, agreed: date })
         cache.clear()
         const overview = buildOverview("local")
@@ -377,19 +463,29 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
       if (method === "POST" && path === "/api/edit/roadmap") {
         const body = await readJsonBody(req)
         const order = Array.isArray(body["order"]) ? body["order"].map(Number) : []
-        suppressUntil = Date.now() + 350
-        const resEdit = reorderRoadmap(repo.root, folder, order)
-        options.onOwnerEdit?.("roadmap", { file: resEdit.file })
-        cache.clear()
-        const overview = buildOverview("local")
-        broadcast("overview", { reason: "roadmap" })
-        sendJson(res, 200, { ...resEdit, overview })
+        const expectedHash = typeof body["expectedHash"] === "string" ? body["expectedHash"] : undefined
+        try {
+          const resEdit = reorderRoadmap(repo.root, folder, order, expectedHash)
+          noteWritten(resEdit.file)
+          options.onOwnerEdit?.("roadmap", { file: resEdit.file })
+          cache.clear()
+          const overview = buildOverview("local")
+          broadcast("overview", { reason: "roadmap" })
+          sendJson(res, 200, { ...resEdit, overview })
+        } catch (e) {
+          const err = e as Error & { status?: number }
+          if (err.status === 409) {
+            cache.clear()
+            sendJson(res, 409, { error: err.message, overview: buildOverview("local") })
+            return
+          }
+          throw e
+        }
         return
       }
 
       if (method === "POST" && path === "/api/edit/idea") {
         const body = await readJsonBody(req)
-        suppressUntil = Date.now() + 350
         const resEdit = createIdeaMechanic(repo.root, folder, {
           ...(typeof body["id"] === "string" && body["id"].trim() ? { id: body["id"] } : {}),
           name: String(body["name"] ?? ""),
@@ -397,6 +493,7 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
           description: String(body["description"] ?? ""),
           ...(Array.isArray(body["dependsOn"]) ? { dependsOn: body["dependsOn"].map(String) } : {}),
         })
+        noteWritten(resEdit.file)
         options.onOwnerEdit?.("idea", { file: resEdit.file, note: resEdit.id })
         cache.clear()
         const overview = buildOverview("local")

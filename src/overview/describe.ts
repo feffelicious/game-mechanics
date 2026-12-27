@@ -231,6 +231,10 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
   const todo: Section[] = []
   // Entries are told from other lists by their numbers, so this reads the lines and not `sectionsOf`.
   let entry: { number: number; words: string } | undefined
+  let lastNum: number | undefined
+  let sawBreak = false
+  let roadmapEnded = false
+  let fenced = false
   const close = () => {
     if (!entry) return
     const { number, words } = entry
@@ -249,14 +253,31 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
   let list: Section | undefined
   let lead = ""
   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      close()
+      list = undefined
+      fenced = !fenced
+      if (lastNum !== undefined) sawBreak = true
+      continue
+    }
+    if (fenced) continue
     const numbered = /^(\d+)[.)]\s+(.+)$/.exec(line)
     const item = /^[-*+]\s+(.+)$/.exec(line)
     if (numbered) {
       close()
       list = undefined
-      entry = { number: Number(numbered[1]), words: numbered[2]!.trim() }
+      const parsed = Number(numbered[1])
+      if (roadmapEnded || (lastNum !== undefined && sawBreak && parsed === 1)) {
+        roadmapEnded = true
+        continue
+      }
+      sawBreak = false
+      const number = lastNum === undefined ? parsed : Math.max(lastNum + 1, parsed)
+      lastNum = number
+      entry = { number, words: numbered[2]!.trim() }
     } else if (item) {
       close()
+      if (lastNum !== undefined) sawBreak = true
       if (!list) todo.push((list = { title: sentence(lead).replace(/\.$/, ""), text: [], points: [] }))
       list.points.push(item[1]!.trim())
     } else if (line.trim() === "") {
@@ -265,7 +286,10 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
       list = undefined
     } else if (entry) entry.words += ` ${line.trim()}`
     else if (list) list.points[list.points.length - 1] += ` ${line.trim()}`
-    else lead = /^#/.test(line) ? "" : `${lead} ${line.trim()}`.trim()
+    else {
+      if (lastNum !== undefined && !/^(?: {2,}|\t)/.test(line)) sawBreak = true
+      lead = /^#/.test(line) ? "" : `${lead} ${line.trim()}`.trim()
+    }
     if (line.trim() === "" && !list && /[.!?]$/.test(lead)) lead = ""
   }
   close()
