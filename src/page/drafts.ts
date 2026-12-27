@@ -24,6 +24,7 @@ import {
 import {
   agreementOf,
   answeredBy,
+  composeTaskPrompt,
   fatesOf,
   isAsked,
   leaveOut,
@@ -33,11 +34,15 @@ import {
   taskOf,
   waitingOn,
   type Begun,
+  type ClientTask,
+  type ClientTaskDelivery,
+  type ClientTaskIntent,
+  type ClientTaskStatus,
   type Fate,
   type Remark,
   type Target,
 } from "./talk.ts"
-import { bits, day, listed, some, type Go } from "./words.ts"
+import { bits, day, hasGap, listed, planName, some, type Go } from "./words.ts"
 
 const NO_SPEECH: Speech = { talk: talkFrom(null), kept: true, writing: new Set() }
 const speechOf = (s: Shown) => s.talk ?? NO_SPEECH
@@ -553,14 +558,15 @@ function cardPanel(s: Shown, id: string): Panel {
       said: sent.map((r) => saidBy(s, r, about(r))),
     },
   )
-  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own] }
+  const cardWork = cardWorkGroup(s, id)
+  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own, ...(cardWork ? [cardWork] : [])] }
 
   const byMe = answeredBy(c, talk.remarks)
   const all = c.answers.comments.map((a, i) => ({ a, whose: byMe.has(i) ? "You wrote" : "The comment" }))
   // On the note itself, or on no note at all: its words belong here. Else only which note they are on.
   const direct = all.filter(({ a }) => a.note === id || (a.note === undefined && a.changed.includes(id)))
   const because = all.filter(({ a }) => a.note !== undefined && a.note !== id && a.changed.includes(id) && g.M[a.note])
-  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own] }
+  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own, ...(cardWork ? [cardWork] : [])] }
   const answer = ({ a }: (typeof all)[number]): Group[] =>
     groups(
       a.text.length + a.points.length > 0 && {
@@ -607,6 +613,286 @@ function cardPanel(s: Shown, id: string): Panel {
       ...happened,
       ...rest,
       ...own,
+      cardWork,
+    ),
+  }
+}
+
+function cardWorkGroup(s: Shown, id: string): Group | false {
+  const { work, g, P, pair } = s
+  if (!work) return false
+  const m = g.M[id]
+  if (!m || m.gone) return false
+  const isPicked = work.picked.has(id)
+  const D = comparedOf(P, pair)
+  const editedPlans = m.plans.filter((p) => !!D?.planDiffs?.[p])
+  const acts: Act[] = [
+    { words: "Plan", deed: { do: "quickTask", intent: "plan", id } },
+    ...(["planned", "building", "off"].includes(m.state)
+      ? [{ words: "Build", deed: { do: "quickTask" as const, intent: "build" as const, id } }]
+      : hasGap(m)
+        ? [{ words: "Fix gaps", deed: { do: "quickTask" as const, intent: "build" as const, id } }]
+        : []),
+    { words: isPicked ? "✓ In task" : "+ Add to task", on: isPicked, deed: { do: "togglePick", id } },
+    ...(work.live
+      ? [
+          m.agreed !== undefined
+            ? { words: "Clear agreed", deed: { do: "setAgreed" as const, id, date: null } }
+            : { words: "Mark agreed today", deed: { do: "setAgreed" as const, id, date: "today" } },
+        ]
+      : []),
+  ]
+  const rows: Row[] = editedPlans.map((p) => ({
+    name: `Read plan diff: ${planName(p)}`,
+    go: { plan: p },
+  }))
+  return {
+    look: "own",
+    title: "Workbench",
+    acts,
+    ...(rows.length > 0 ? { rows } : {}),
+  }
+}
+
+// ── Workbench panel (live agent tasks + intent-based task composer + safe owner tools) ─────────────────────────────
+const WORK_INTENTS: [ClientTaskIntent, string][] = [
+  ["plan", "Plan"],
+  ["build", "Build"],
+  ["draft", "Draft notes"],
+  ["review", "Review PR"],
+  ["ask", "Discuss"],
+]
+
+const WORK_DELIVERIES: [ClientTaskDelivery, string][] = [
+  ["direct", "Work directly"],
+  ["draft-pr", "Draft PR"],
+]
+
+const WORK_STATUS_LABEL: Record<ClientTaskStatus, string> = {
+  queued: "Queued",
+  working: "Agent working",
+  waiting_for_human: "Needs your answer",
+  done: "Done",
+  cancelled: "Cancelled",
+}
+
+/** Count active tasks and open agent questions for the Workbench tab badge. */
+export function workbenchBadge(tasks: ClientTask[]): { active: number; waiting: number } {
+  const active = tasks.filter((t) => ["queued", "working", "waiting_for_human"].includes(t.status)).length
+  const waiting = tasks.reduce((n, t) => n + t.questions.filter((q) => q.answer === undefined).length, 0)
+  return { active, waiting }
+}
+
+function workPanel(s: Shown): Panel {
+  const { P, g, work } = s
+  const w = work ?? {
+    tasks: [],
+    picked: new Set<string>(),
+    intent: "plan" as ClientTaskIntent,
+    delivery: "direct" as ClientTaskDelivery,
+    instructions: "",
+    replies: {},
+    idea: { name: "", area: Object.keys(P.areas)[0] ?? "", desc: "" },
+  }
+  const W = (t: string) => bits(P, t, [], g.M)
+  const { unsent } = waiting(s)
+  const picked = [...w.picked].filter((id) => id in P.mechanics)
+  const activePull = w.pull ?? (s.pair && "change" in s.pair ? s.pair.change : undefined)
+  const promptText = composeTaskPrompt(P, {
+    intent: w.intent,
+    delivery: w.delivery,
+    notes: picked,
+    instructions: w.instructions,
+    remarks: unsent,
+    ...(activePull !== undefined ? { pull: activePull } : {}),
+    ...(w.plan !== undefined ? { plan: w.plan } : {}),
+  })
+  const hasInput = picked.length > 0 || w.instructions.trim() !== "" || unsent.length > 0 || activePull !== undefined || w.plan !== undefined
+
+  const activeTasks = w.tasks.filter((t) => ["queued", "working", "waiting_for_human"].includes(t.status))
+  const doneTasks = w.tasks.filter((t) => ["done", "cancelled"].includes(t.status))
+
+  const renderTask = (t: ClientTask): Group[] => {
+    const openQs = t.questions.filter((q) => q.answer === undefined)
+    const lastUpdate = t.updates[t.updates.length - 1]
+    const metaParts = [
+      WORK_STATUS_LABEL[t.status],
+      t.agent && `by ${t.agent}`,
+      t.branch && `branch \`${t.branch}\``,
+      t.pr !== undefined && `PR #${t.pr}`,
+      t.agreedAt && `Agreed ${day(t.agreedAt)}`,
+    ].filter(Boolean)
+    const noteRows: Row[] = [...new Set([...(t.changed ?? []), ...t.notes])]
+      .filter((id) => !!g.M[id])
+      .map((id) => ({
+        name: g.M[id]!.name,
+        note: t.changed?.includes(id) ? "Updated" : "In scope",
+        swatch: swatchOf(P, g.M[id]!),
+        go: { mech: id },
+      }))
+    const taskGroup: Group = {
+      id: `task-${t.id}`,
+      look: t.status === "waiting_for_human" ? "own" : "ruled",
+      title: t.title,
+      text: [
+        W(metaParts.join(" · ")),
+        ...(t.summary ? [W(t.summary)] : lastUpdate ? [W(`${lastUpdate.by === "agent" ? "Agent" : "You"}: ${lastUpdate.message}`)] : []),
+      ],
+      ...(noteRows.length > 0 ? { rows: noteRows } : {}),
+      ...(t.status !== "cancelled" && w.live
+        ? {
+            acts: [
+              ...(!t.agreedAt ? [{ words: "Agree", deed: { do: "agreeTask" as const, taskId: t.id } }] : []),
+              ...(t.status !== "done" ? [{ words: "Cancel", deed: { do: "feedbackTask" as const, taskId: t.id, cancel: true } }] : []),
+            ],
+            field: {
+              key: `reply:${t.id}`,
+              to: {},
+              words: w.replies[t.id] ?? "",
+              label: "Send follow-up to agent",
+              button: "Send",
+            },
+          }
+        : {}),
+    }
+    const qGroups: Group[] = openQs.map((q) => ({
+      id: `tq-${q.id}`,
+      look: "own",
+      title: `Question: ${q.question}`,
+      ...(q.options.length > 0
+        ? {
+            acts: q.options.map((opt): Act => ({
+              words: opt,
+              on: false,
+              deed: { do: "answerTask", taskId: t.id, questionId: q.id, answer: opt },
+            })),
+          }
+        : {}),
+      field: {
+        key: `qans:${t.id}:${q.id}`,
+        to: {},
+        words: w.replies[`q:${q.id}`] ?? "",
+        label: q.options.length > 0 ? "Or write another answer" : "Your answer",
+        button: "Answer",
+      },
+    }))
+    return [taskGroup, ...qGroups]
+  }
+
+  const pickedRows: Row[] = picked.map((id) => ({
+    name: P.mechanics[id]!.name,
+    note: `${P.mechanics[id]!.state} · click to inspect`,
+    swatch: swatchOf(P, g.M[id]!),
+    go: { mech: id },
+    acts: [{ words: "×", deed: { do: "togglePick", id } }],
+  }))
+
+  const mcpUrl = w.live?.mcpUrl ?? "http://127.0.0.1:4173/mcp"
+  const claudeAdd = `claude mcp add --transport http game-mechanics ${mcpUrl}`
+  const claudeRun = `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`
+  const stdioCmd = `npx mechanics mcp`
+  const watchCmd = `npx mechanics watch`
+
+  const title = w.live
+    ? activeTasks.length > 0
+      ? `Workbench (${activeTasks.length} active)`
+      : "Workbench"
+    : "Task builder"
+  const meta = w.live
+    ? `Live on ${w.live.branch} · ${w.live.connected ? "Connected" : "Reconnecting…"} · MCP at ${w.live.mcpUrl}`
+    : "Pick mechanics, choose an intent, and copy the assembled brief for any agent."
+
+  return {
+    title,
+    meta,
+    groups: groups(
+      !!w.error && { look: "bad", text: [x(w.error)] },
+      !!w.notice && { look: "first", text: [x(w.notice)] },
+      ...activeTasks.flatMap(renderTask),
+      {
+        id: "composer",
+        look: activeTasks.length > 0 ? "ruled" : undefined,
+        title: "New task for an agent",
+        text: [
+          W(
+            w.live
+              ? "Dispatches directly to connected MCP agents (emitting a `task.created` event), or copy the brief to any chat."
+              : "Pick notes from their cards or write what you want, then copy the assembled prompt.",
+          ),
+        ],
+        acts: WORK_INTENTS.map(([intent, words]): Act => ({ words, on: w.intent === intent, deed: { do: "setIntent", intent } })),
+        ...(pickedRows.length > 0 ? { rows: pickedRows } : {}),
+        ...(w.plan ? { end: `Plan in focus: ${planName(w.plan)}` } : activePull !== undefined ? { end: `Reviewing PR #${activePull}` } : {}),
+      },
+      {
+        look: "under",
+        acts: [
+          ...WORK_DELIVERIES.map(([delivery, words]): Act => ({ words, on: w.delivery === delivery, deed: { do: "setDelivery", delivery } })),
+          ...(picked.length > 0 ? [{ words: "Clear notes", deed: { do: "clearPicked" as const } }] : []),
+        ],
+        field: {
+          key: "work:instructions",
+          to: {},
+          words: w.instructions,
+          label:
+            w.intent === "plan"
+              ? "What should this plan cover?"
+              : w.intent === "build"
+                ? "What should be built or fixed?"
+                : w.intent === "review"
+                  ? "Review notes for this PR…"
+                  : "Instructions for the agent…",
+          button: w.live ? "Send" : "Copy",
+        },
+        ...(hasInput
+          ? {
+              main: w.live
+                ? { words: w.busy === "send" ? "Sending…" : "Send to connected agent", deed: { do: "sendTask" } }
+                : { words: w.copiedKey === "task" ? "Copied prompt" : "Copy prompt for an agent", deed: { do: "copyTask" } },
+            }
+          : {}),
+      },
+      hasInput &&
+        w.live && {
+          look: "under",
+          acts: [{ words: w.copiedKey === "task" ? "Copied prompt" : "Copy prompt instead", deed: { do: "copyTask" } }],
+        },
+      hasInput && {
+        title: "What the agent gets",
+        fold: "task",
+        look: "under",
+        task: promptText,
+      },
+      w.live && {
+        id: "new-idea-box",
+        title: "+ Add a new idea file",
+        fold: "idea",
+        look: "ruled",
+        text: [W(`Creates a new \`idea\` file directly in \`${P.folder}/\`.`)],
+      },
+      doneTasks.length > 0 && {
+        title: `Completed tasks (${doneTasks.length})`,
+        fold: "doneTasks",
+        look: "under",
+        rows: doneTasks.slice(0, 12).map((t) => ({
+          name: t.title,
+          note: `${WORK_STATUS_LABEL[t.status]}${t.summary ? ` — ${t.summary}` : ""}`,
+          sub: `${day(t.updatedAt)}${t.pr !== undefined ? ` · #${t.pr}` : ""}`,
+        })),
+      },
+      w.live && {
+        title: "Connect an agent (MCP & Events)",
+        fold: "connect",
+        look: "under",
+        text: [
+          W("Claude Code (HTTP + MCP Events beta): register once, then launch with events enabled and run the `watch_workbench` prompt."),
+        ],
+        task: `# 1. Register the live workbench MCP server\n${claudeAdd}\n\n# 2. Start Claude Code with MCP Events\n${claudeRun}\n\n# Fallback for Antigravity or stdio MCP clients:\n${stdioCmd}\n\n# Fallback NDJSON event stream (for Monitor tool / scripts):\n${watchCmd}`,
+        acts: [
+          { words: w.copiedKey === "claude" ? "Copied Claude setup" : "Copy Claude command", deed: { do: "copySnippet", key: "claude", text: `${claudeAdd}\n${claudeRun}` } },
+          { words: w.copiedKey === "stdio" ? "Copied stdio" : "Copy stdio command", deed: { do: "copySnippet", key: "stdio", text: stdioCmd } },
+        ],
+      },
     ),
   }
 }
@@ -614,6 +900,7 @@ function cardPanel(s: Shown, id: string): Panel {
 /** What the page shows beside the wall or on the card, with the comments in it. */
 export function panelWith(s: Shown, view: View, today: string): Panel {
   const c = changeOf(s.P, s.pair)
+  if (view.k === "work") return workPanel(s)
   if (view.k === "talk") return talkPanel(s, today)
   if (view.k === "mech") return cardPanel(s, view.id)
   if (view.k === "cmp" && c?.answers && comparedOf(s.P, s.pair)) return draftPanel(s, c, today)

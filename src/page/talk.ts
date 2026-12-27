@@ -4,12 +4,61 @@
  */
 import type { Answer, Change, Overview } from "../overview/types.ts"
 
-/** What a comment is on: a note, or none. `pull`: the open change it was written at, which is a draft or any other. */
+export type ClientTaskIntent = "draft" | "plan" | "build" | "review" | "ask"
+export type ClientTaskDelivery = "direct" | "draft-pr"
+export type ClientTaskStatus = "queued" | "working" | "waiting_for_human" | "done" | "cancelled"
+
+export type ClientTaskQuestion = {
+  id: string
+  note?: string
+  question: string
+  options: string[]
+  createdAt: string
+  answer?: string
+  answeredAt?: string
+}
+
+export type ClientTaskUpdate = {
+  at: string
+  by: "human" | "agent"
+  kind: "status" | "note" | "reply" | "question" | "answer" | "agreed"
+  message: string
+  changed?: string[]
+  pull?: number
+  branch?: string
+}
+
+export type ClientTask = {
+  id: string
+  intent: ClientTaskIntent
+  delivery: ClientTaskDelivery
+  title: string
+  notes: string[]
+  pull?: number
+  items: { note?: string; name?: string; pull?: number; plan?: string; ask?: string; words: string }[]
+  prompt: string
+  status: ClientTaskStatus
+  createdAt: string
+  updatedAt: string
+  agent?: string
+  summary?: string
+  branch?: string
+  pr?: number
+  changed?: string[]
+  agreedAt?: string
+  questions: ClientTaskQuestion[]
+  updates: ClientTaskUpdate[]
+}
+
+/** What a comment is on: a note, a plan, or none. `pull`: the open change it was written at, which is a draft or any other. */
 export type Target = {
   note?: string
   name?: string
+  plan?: string
   pull?: number
   draft?: true
+  /** Set when commenting while reviewing a non-draft code PR. */
+  review?: true
   /** The agent's question it answers. */
   ask?: string
   /** The comment whose answer it wants left out. */
@@ -50,8 +99,10 @@ export function talkFrom(text: string | null): Talk {
     full({
       note: word(v["note"]),
       name: word(v["name"]),
+      plan: word(v["plan"]),
       pull: number(v["pull"]),
       draft: v["draft"] === true ? (true as const) : undefined,
+      review: v["review"] === true ? (true as const) : undefined,
       ask: word(v["ask"]),
       out: word(v["out"]),
     }) as Target
@@ -359,3 +410,114 @@ ${steps
   .join("\n")}
 `
 }
+
+export type ComposeTaskInput = {
+  intent: ClientTaskIntent
+  delivery: ClientTaskDelivery
+  notes: string[]
+  instructions: string
+  remarks?: Remark[]
+  pull?: number
+  plan?: string
+}
+
+/** A short readable title for a workbench task, derived from its intent and target mechanics. */
+export function taskTitleOf(P: Overview, input: ComposeTaskInput): string {
+  const verbs: Record<ClientTaskIntent, string> = {
+    plan: "Plan",
+    build: "Build",
+    draft: "Draft notes",
+    review: "Review",
+    ask: "Discuss",
+  }
+  const names = input.notes.map((id) => P.mechanics[id]?.name ?? id)
+  if (input.intent === "review" && input.pull !== undefined) {
+    const c = P.changes.find((o) => o.number === input.pull)
+    return `Review #${input.pull}${c ? `: ${c.title}` : ""}`
+  }
+  if (names.length === 1) return `${verbs[input.intent]}: ${names[0]}`
+  if (names.length > 1) return `${verbs[input.intent]}: ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}`
+  if (input.plan) return `${verbs[input.intent]}: ${input.plan.slice(input.plan.lastIndexOf("/") + 1)}`
+  const first = input.instructions.trim().split(/\r?\n/)[0]?.slice(0, 60)
+  return first ? `${verbs[input.intent]}: ${first}` : `${verbs[input.intent]} task`
+}
+
+/**
+ * Assemble an intent-specific prompt packet for an agent (used both for live MCP `task.created` dispatch and Copy fallback).
+ * Automatically includes referenced mechanics, their dependencies, dependents, linked plans, and known gaps.
+ */
+export function composeTaskPrompt(P: Overview, input: ComposeTaskInput): string {
+  const remarks = input.remarks ?? []
+  if (input.intent === "draft" && input.delivery === "draft-pr" && remarks.length > 0 && input.instructions.trim() === "" && input.notes.length === 0) {
+    return taskOf(P, remarks)
+  }
+  const ids = [...new Set([...input.notes, ...remarks.flatMap((r) => (r.note ? [r.note] : []))])].filter((id) => id in P.mechanics)
+  const contextLines = ids.map((id) => {
+    const m = P.mechanics[id]!
+    const rev = Object.entries(P.mechanics)
+      .filter(([, o]) => o.needs.includes(id))
+      .map(([k]) => k)
+    const parts = [
+      `- **${m.name}** (\`${P.folder}/${id}.md\`, state: \`${m.state}\`${m.agreed ? `, agreed: ${m.agreed}` : ""})`,
+      m.needs.length > 0 ? `  - Depends on: ${m.needs.map((n) => `\`${n}\` (${P.mechanics[n]?.state ?? "unknown"})`).join(", ")}` : "",
+      rev.length > 0 ? `  - Relied on by: ${rev.map((n) => `\`${n}\` (${P.mechanics[n]?.state ?? "unknown"})`).join(", ")}` : "",
+      m.plans.length > 0 ? `  - Plans: ${m.plans.map((p) => `\`${p}\``).join(", ")}` : "",
+      m.code.length > 0 ? `  - Code: ${m.code.map((c) => `\`${c}\``).join(", ")}` : "",
+    ].filter(Boolean)
+    return parts.join("\n")
+  })
+  const noteRemarks = remarks.map((r, i) => {
+    const where = r.note ? ` (${P.folder}/${r.note}.md)` : r.plan ? ` (${r.plan})` : ""
+    return `${i + 1}. ${nameOfRemark(P, r)}${where}\n${quotedLines(r.words)}`
+  })
+  const headingByIntent: Record<ClientTaskIntent, string> = {
+    plan: `Plan task for ${P.title}`,
+    build: `Build task for ${P.title}`,
+    draft: `Mechanics note draft for ${P.title}`,
+    review: `Pull request review feedback for ${P.title}${input.pull !== undefined ? ` (${pullName(P, input.pull)})` : ""}`,
+    ask: `Design discussion for ${P.title}`,
+  }
+  const howToWork: Record<ClientTaskIntent, string[]> = {
+    plan: [
+      `Read the referenced mechanics, their dependencies, known gaps, what playing showed, and the relevant code.`,
+      P.plansFolder
+        ? `Write or update a concrete implementation plan under \`${P.plansFolder}/\` and link it in the mechanic file's \`plans:\` list (with no \`Status:\` line in the plan).`
+        : `Write a concrete implementation plan and link it from the relevant mechanic file(s).`,
+      `Ask clarifying questions before committing to big design tradeoffs. Build no game code yet unless asked.`,
+      `Keep the roadmap's order untouched.`,
+    ],
+    build: [
+      `Read the referenced mechanics, their linked plans, dependencies, known gaps, and code.`,
+      `Implement the agreed design cleanly with tests, and update the mechanic file(s) in the same change so descriptions, states, \`owns\`, and known gaps stay true.`,
+      `Run the project's mechanics check, tests, and build before finishing.`,
+      `Keep the roadmap's order untouched.`,
+    ],
+    draft: [
+      `Edit the mechanic files in \`${P.folder}\` (fixing \`depends_on\`, known gaps, and any affected notes). Build nothing.`,
+      `Leave the roadmap's order untouched.`,
+    ],
+    review: [
+      input.pull !== undefined
+        ? `Checkout the branch of ${pullName(P, input.pull)} and address the review comments below directly on that pull request (do not open a new unrelated draft PR).`
+        : `Address the review comments below on the active branch.`,
+      `Update the affected mechanic files if player-visible behavior changes, and re-run the checks and tests.`,
+    ],
+    ask: [
+      `Inspect the referenced mechanics and code, then answer or discuss the tradeoffs before editing files.`,
+    ],
+  }
+  const deliveryLine =
+    input.delivery === "draft-pr"
+      ? `Delivery: work on a branch and open (or update) a draft pull request${input.intent === "draft" ? ` with a \`${HEADING}\` section` : ""}.`
+      : `Delivery: work directly in the local workspace / current branch so changes appear live in the workbench.`
+
+  return [
+    `${headingByIntent[input.intent]}${P.repo ? ` (${P.repo})` : ""}:`,
+    ...(contextLines.length > 0 ? [`Mechanics in scope:\n${contextLines.join("\n")}`] : []),
+    ...(input.plan ? [`Plan in focus: \`${input.plan}\``] : []),
+    ...(input.instructions.trim() ? [`Owner instructions:\n${quotedLines(input.instructions.trim())}`] : []),
+    ...(noteRemarks.length > 0 ? [`Attached comments:\n\n${noteRemarks.join("\n\n")}`] : []),
+    `What to do:\n\n${deliveryLine}\n\n${howToWork[input.intent].map((l) => `- ${l}`).join("\n")}`,
+  ].join("\n\n")
+}
+

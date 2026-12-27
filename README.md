@@ -18,13 +18,14 @@ You decide what a mechanic should be and what comes next. Agents keep the files.
 
 | When you want to | Do this |
 |---|---|
-| See what the game has | `npm run mechanics:map` |
-| Keep an idea | Tell an agent: "Add this as an idea in the mechanics: …". It takes a few lines and no plan |
-| Choose what is next | Reorder `docs/mechanics/roadmap.md`. The order is yours: agents don't change it unasked |
-| Agree a design | Tell an agent which plan you agree to. It writes the day as `agreed` in the mechanic's file |
-| Start work | Name the mechanic: "Build the next part of `wall-climb`". Its file leads to the plan, the code and what it depends on |
-| See what a pull request would do to the game | `npm run mechanics:map`, then **Changes** |
-| Say what you want changed, or have an idea | Write it on its note in the map, or under **Comments**. Then copy all of it to an agent in one go. See [Comments](#comments) |
+| Work from the live map with agents | `npm run mechanics:serve` — live wall, local working-tree diff, inline plans, owner edits, and an MCP server at `/mcp`. See [The live workbench and MCP](#the-live-workbench-and-mcp) |
+| See a static snapshot of `main` and open PRs | `npm run mechanics:map` |
+| Keep an idea | Click **+ Add a new idea file** in the Workbench, or tell an agent: "Add this as an idea in the mechanics: …". It takes a few lines and no plan |
+| Choose what is next | Use the `↑` / `↓` buttons under **What's next** in the live workbench, or reorder `docs/mechanics/roadmap.md`. The order is yours: agents don't change it unasked |
+| Agree a design | Click **Mark agreed today** on its card in the live workbench, or tell an agent which plan you agree to. It writes the day as `agreed` in the mechanic's file |
+| Start work | Pick a mechanic and click **Plan** or **Build** in the live workbench (or name it: "Build the next part of `wall-climb`"). Its file leads to the plan, the code and what it depends on |
+| See what a pull request would do to the game | `npm run mechanics:map` (or `mechanics:serve`), then **Changes** |
+| Say what you want changed, or have an idea | Write it on its note in the map, or under **Comments**. Send directly in the live workbench or copy all of it to an agent in one go. See [Comments](#comments) |
 | Note what you found while playing | Tell an agent: "Add to `wall-climb` what we saw when playing: …" |
 | Drop something | Say so and why. Its state becomes `cut` and the reason stays, so nobody proposes it again without knowing it |
 
@@ -45,6 +46,8 @@ hand. The only thing you can add is [comments](#comments), and they change nothi
   through changed notes, and `+`, `-` or `0` to zoom.
 - **Click a note to pick it up.** Its card is then in the middle, what it needs on its left and what relies on it on its
   right. The rest wait in piles along the bottom. Escape, or **Whole wall**, puts it back.
+- **Read plans inline.** Plan files linked from a mechanic open directly in a side panel, with word-by-word diffs when a
+  pull request or local branch edits them.
 - **What's next** lists the roadmap beside the wall, and numbers the notes by it.
 - **Changes** lists the open pull requests by what players will notice. Choose one, and the wall shows the game with it in:
   what it changes keeps its colour, and an outline is what relies on that. **Before** and **After** go between the two.
@@ -58,10 +61,56 @@ and what can't be known. Lines in a file that several mechanics share are split 
 rules of half the game says little about which of them a change touches. A pull request that conflicts with the game is
 shown by what its author changed, and the page says so.
 
-It always shows the main branch and never the files you are working on. Only while the main branch has no mechanics does it
-show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer, and `gh` signed in
-for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
-makes the page, and `-- --out <file>` puts it somewhere else.
+`mechanics map` always shows the main branch and never the files you are working on. Only while the main branch has no
+mechanics does it show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer,
+and `gh` signed in for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody,
+`-- --no-open` only makes the page, and `-- --out <file>` puts it somewhere else.
+
+## The live workbench and MCP
+
+`npm run mechanics:serve` runs a local server on `127.0.0.1:4173` (change with `--port <n>`, skip opening the browser with
+`--no-open`, skip GitHub fetches with `--offline`). It turns the map into a live workspace that talks directly to your
+agents over MCP:
+
+- **Local working tree vs `main`.** Switch between your current branch/uncommitted files and `main`, click **Diff local**
+  to inspect your working tree changes word by word on the wall, and watch the page reload automatically as files change.
+- **Safe owner edits in the browser.** Reorder `roadmap.md` with `↑` / `↓` under **What's next**, stamp or clear `agreed`
+  dates on any mechanic card, and create new `idea` stub files from **Workbench**.
+- **Intent-based tasks and live Q&A.** Open **Workbench** (or click **Plan**, **Build**, **Fix gaps**, or **+ Add to task**
+  on any card), choose an intent (`Plan`, `Build`, `Draft notes`, `Review PR`, `Discuss`) and delivery (`Work directly` or
+  `Draft PR`), and dispatch it. Connected agents receive the task, post status updates and clickable questions back to the
+  browser, and wake up when you answer or click **Agree**.
+- **Dual-era MCP endpoint at `/mcp` with SEP-3415 Events.** Serves both MCP `2026-07-28` (with
+  `io.modelcontextprotocol/events` push & poll subscriptions) and legacy `2025-11-25` clients on localhost, protected by
+  Host/Origin checks. Task and event state live in `.git/mechanics/workbench.json`, shared across processes and git worktrees.
+
+### Connecting an agent
+
+**Claude Code (HTTP MCP + MCP Events beta):**
+
+```sh
+# Register once while `mechanics serve` is running
+claude mcp add --transport http game-mechanics http://127.0.0.1:4173/mcp
+
+# Launch Claude Code with MCP Events enabled
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
+```
+
+Then ask Claude to run the `watch_workbench` prompt (or `work_on_next_task`) so it subscribes to `task.created`,
+`question.answered`, `task.agreed`, `task.feedback`, and `mechanics.changed` events.
+
+**Stdio MCP clients (e.g. IDE agents):**
+
+Configure the server command as `npx mechanics mcp` (runs in the repository root and shares the same
+`.git/mechanics/workbench.json` store as `mechanics serve`).
+
+**NDJSON event stream fallback (for scripts or Claude Code's `Monitor` tool):**
+
+```sh
+npx mechanics watch                 # stream new events as JSON lines
+npx mechanics watch --from-start    # replay existing events, then stream
+npx mechanics watch --event task.created
+```
 
 ### Comments
 
@@ -69,10 +118,12 @@ Say what you want in your own words, and an agent works out what that changes.
 
 1. **Write.** A note that is picked up has a field at the bottom of its card. An idea that is on no note goes under
    **Comments**.
-2. **Copy.** "Copy as a task for an agent" puts all of them in one text. Paste it to any agent. The page sends nothing
-   itself.
-3. **Read the draft.** The agent opens a pull request that edits the files and answers every comment. Make the map again,
-   and the draft is under **Comments**. Each changed note has your words, the new text word by word, and the answer.
+2. **Copy (or send from Workbench).** In the static map, "Copy as a task for an agent" puts all of them in one text to
+   paste to any agent — the static page sends nothing itself. In `mechanics serve`, comments also sync to the Workbench so
+   connected agents can pick them up directly.
+3. **Read the draft.** The agent opens a pull request that edits the files and answers every comment. Make the map again
+   (or click **Refresh**), and the draft is under **Comments**. Each changed note has your words, the new text word by word,
+   and the answer.
 4. **Agree, or say more.** An answer to a question, a new comment and "Leave this out" are copied to the agent like the
    first ones, and it changes the same draft. "Agree to this draft", under the answers, is a text to copy too. The map
    shows a draft as agreed once the agent has written the day in the pull request.
@@ -80,10 +131,10 @@ Say what you want in your own words, and an agent works out what that changes.
 After that, a new idea can go in at once. A note about something live says what players have today, so its new text waits
 for the code that makes it true.
 
-Comments are kept by the browser you write them in, on that computer. They stay when you make the map again, but another
-browser doesn't have them, and they go if you clear its data for local files. To move them to another browser or keep a
-copy, use **Back up or restore comments** under **Comments**. If your browser keeps nothing for a local file, the page
-says so. A draft and its answers are on GitHub, so everyone in the project sees them.
+In the static map, comments are kept by the browser you write them in, on that computer. They stay when you make the map
+again, but another browser doesn't have them, and they go if you clear its data for local files. To move them to another
+browser or keep a copy, use **Back up or restore comments** under **Comments**. If your browser keeps nothing for a local
+file, the page says so. A draft and its answers are on GitHub, so everyone in the project sees them.
 
 ## A mechanic's file
 
@@ -222,7 +273,9 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 
    ```json
    "mechanics": "mechanics",
-   "mechanics:map": "mechanics map"
+   "mechanics:map": "mechanics map",
+   "mechanics:serve": "mechanics serve",
+   "mechanics:mcp": "mechanics mcp"
    ```
 
 3. Make `docs/mechanics/config.json`. This one is for a platformer written in Godot:

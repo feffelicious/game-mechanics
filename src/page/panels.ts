@@ -1,9 +1,9 @@
 /** What the lists beside the wall and the card of a note say, as data: a heading and groups of words, points and rows. No page. */
-import type { Change, Compared, Mech, Overview, Step } from "../overview/types.ts"
+import type { Change, Compared, Mech, Overview, PlanDoc, Step } from "../overview/types.ts"
 import { excerpt, paired, reworded, type Piece } from "./diff.ts"
 import { inState, saidOf, search } from "./find.ts"
 import { areaName, mechAt, paintOf, side, type Layout, type Tile } from "./map.ts"
-import type { Talk, Target } from "./talk.ts"
+import type { ClientTask, ClientTaskDelivery, ClientTaskIntent, Talk, Target } from "./talk.ts"
 import {
   begins,
   bits,
@@ -31,13 +31,16 @@ import {
   type Lit,
 } from "./words.ts"
 
-/** The two versions compared: an open change, everything since the last look, or one thing that went in. */
-export type Pair = { change: number } | { since: true } | { step: string }
-export type View = { k: "wall" | "next" | "changes" | "talk" | "results" | "cmp" | "check" | "wrong" } | { k: "mech"; id: string }
+/** The two versions compared: an open change, local working tree, everything since the last look, or one thing that went in. */
+export type Pair = { change: number } | { since: true } | { step: string } | { local: true }
+export type View =
+  | { k: "wall" | "next" | "changes" | "talk" | "work" | "results" | "cmp" | "check" | "wrong" }
+  | { k: "mech"; id: string }
+  | { k: "plan"; path: string }
 
 /** What is copied for an agent: some comments, by their ids, or the owner's agreement to a draft. */
 export type Parcel = { ids: string[] } | { agree: number }
-/** What a button about comments does. */
+/** What a button about comments, workbench tasks, or owner edits does. */
 export type Deed =
   | { do: "copy" | "copied"; what: Parcel }
   | { do: "copyBackup" }
@@ -47,6 +50,20 @@ export type Deed =
   | { do: "say"; to: Target; words: string }
   | { do: "write" | "leave"; key: string }
   | { do: "disagree"; change: number }
+  | { do: "togglePick"; id: string }
+  | { do: "clearPicked" }
+  | { do: "quickTask"; intent: ClientTaskIntent; id?: string; plan?: string; pull?: number }
+  | { do: "setIntent"; intent: ClientTaskIntent }
+  | { do: "setDelivery"; delivery: ClientTaskDelivery }
+  | { do: "sendTask" }
+  | { do: "copyTask" }
+  | { do: "answerTask"; taskId: string; questionId: string; answer: string }
+  | { do: "agreeTask"; taskId: string }
+  | { do: "feedbackTask"; taskId: string; cancel?: boolean }
+  | { do: "setAgreed"; id: string; date: string | null }
+  | { do: "moveRoadmap"; index: number; delta: -1 | 1 }
+  | { do: "createIdea" }
+  | { do: "copySnippet"; key: string; text: string }
 /** `on`: one of a few to choose from, and whether it is chosen. */
 export type Act = { words: string; deed: Deed; on?: boolean }
 /** A place to write. `edit`: the comment that is being changed. */
@@ -69,6 +86,8 @@ export type Row = {
   percent?: number
   /** Without one it is only read. */
   go?: Go
+  /** Optional inline row actions (e.g. reorder buttons in live workbench mode). */
+  acts?: Act[]
 }
 export type Group = {
   title?: string
@@ -85,7 +104,7 @@ export type Group = {
   /** The heading went, or came. */
   is?: "del" | "ins"
   /** Shown only when its heading is pressed. */
-  fold?: "changes" | "more" | "task" | "again" | "done" | "backup"
+  fold?: "changes" | "more" | "task" | "again" | "done" | "backup" | "plan" | "connect" | "idea" | "doneTasks"
   text?: Bit[][]
   points?: Bit[][]
   rows?: Row[]
@@ -101,6 +120,24 @@ export type Group = {
 }
 export type Panel = { title: string; meta?: string; swatch?: string; groups: Group[] }
 
+/** Live workbench & task composer state (present in app; `live` is only set when served by `mechanics serve`). */
+export type WorkbenchState = {
+  live?: { mcpUrl: string; source: "main" | "local"; branch: string; folder: string; connected: boolean }
+  tasks: ClientTask[]
+  picked: ReadonlySet<string>
+  intent: ClientTaskIntent
+  delivery: ClientTaskDelivery
+  instructions: string
+  pull?: number
+  plan?: string
+  replies: Record<string, string>
+  idea: { name: string; area: string; desc: string }
+  busy?: string
+  notice?: string
+  error?: string
+  copiedKey?: string
+}
+
 /** What is on the page. */
 export type Shown = {
   P: Overview
@@ -115,6 +152,7 @@ export type Shown = {
   q: string
   lit?: Lit
   talk?: Speech
+  work?: WorkbenchState
   /** A draft's own words, which stand before what any change says. */
   lead?: { title: string; meta: string; groups: Group[]; covered: ReadonlySet<string> }
 }
@@ -137,7 +175,9 @@ export const changeOf = (P: Overview, pair?: Pair): Change | undefined =>
 export const stepOf = (P: Overview, pair?: Pair): Step | undefined =>
   pair && "step" in pair ? P.steps.find((s) => s.id === pair.step) : undefined
 export const comparedOf = (P: Overview, pair?: Pair): Compared<Mech | number> | undefined =>
-  (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
+  pair && "local" in pair
+    ? P.local?.compared
+    : (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
 
 const LONG = 8
 /** From this many per cent of a change, a mechanic is a large part of it (the same as in overview/compare.ts). */
@@ -160,15 +200,30 @@ const more = (n: number, words: string) => (n > 0 ? { end: `And ${digits(n)} ${w
 /** Only what has something in it. */
 export const groups = (...all: (Group | false | undefined)[]) => all.filter((g): g is Group => !!g)
 
-function nextPanel({ P, g }: Shown): Panel {
+function nextPanel({ P, g, work }: Shown): Panel {
   const waitsFor = (id: string) => g.M[id]!.needs.filter((n) => g.M[n] && g.M[n].state !== "live").map((n) => g.M[n]!.name)
+  const entryNumbers = [...new Set(P.roadmap.map((r) => r.number))]
+  const reorderActs = (num: number): Act[] | undefined => {
+    if (!work?.live || entryNumbers.length < 2) return undefined
+    const idx = entryNumbers.indexOf(num)
+    if (idx < 0) return undefined
+    const out: Act[] = []
+    if (idx > 0) out.push({ words: "↑", deed: { do: "moveRoadmap", index: idx, delta: -1 } })
+    if (idx < entryNumbers.length - 1) out.push({ words: "↓", deed: { do: "moveRoadmap", index: idx, delta: 1 } })
+    return out
+  }
   const rows = P.roadmap.map((r, i): Row => {
-    const num = P.roadmap[i - 1]?.number === r.number ? " " : String(r.number)
+    const isFirst = P.roadmap[i - 1]?.number !== r.number
+    const num = isFirst ? String(r.number) : " "
+    const acts = isFirst ? reorderActs(r.number) : undefined
     const m = r.id !== undefined ? g.M[r.id] : undefined
-    if (!m) return { name: r.title ?? r.id ?? "", note: r.note, num }
+    if (!m) return { name: r.title ?? r.id ?? "", note: r.note, num, ...(acts ? { acts } : {}) }
     const waits = waitsFor(r.id!)
     const agreed = m.agreed !== undefined ? `Agreed ${day(m.agreed)}.` : ""
-    return line(P, g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num)
+    return {
+      ...line(P, g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num),
+      ...(acts ? { acts } : {}),
+    }
   })
   return {
     title: "What comes next",
@@ -490,10 +545,12 @@ function mechPanel(s: Shown, id: string): Panel {
     const what = [size[id] && "its code", stated.some((t) => t.id === id) && "its file", plans.includes(id) && "its plan"].filter(Boolean)
     return what.length > 0 ? [{ name: c.title, note: [`#${c.number}`, ...what].join(", "), go: { change: c.number } }] : []
   })
+  const hasPlanInline = (p: string) => !!(P.plans?.[p] || D?.planDiffs?.[p]?.after || D?.planDiffs?.[p]?.before)
   const links = [
     ...m.design.map(([words, to]): Bit => ({ k: capital(words), href: outside(P, to) })),
-    ...m.plans.map((p): Bit => ({ k: planName(p), href: outside(P, p) })),
+    ...m.plans.map((p): Bit => (hasPlanInline(p) ? { k: planName(p), go: { plan: p } } : { k: planName(p), href: outside(P, p) })),
   ]
+  const hasExternal = links.some((l) => "href" in l)
   const read = m.switches.filter((w) => w.value !== undefined).map((w) => `\`${w.name}\``)
   const unread = m.switches.filter((w) => w.value === undefined).map((w) => `\`${w.name}\``)
   const older = D && !D.told && !(after && pair && "since" in pair)
@@ -531,7 +588,7 @@ function mechPanel(s: Shown, id: string): Panel {
         title: links.length === 0 ? "Where its code is" : code ? "Read more, and where its code is" : "Read more",
         fold: "more",
         points: links.map((l) => [l]),
-        end: [links.length > 0 && "These open outside this page.", code && `Code: ${m.code.join(", ")}`].filter(Boolean).join(" "),
+        end: [hasExternal && "External links open outside this page.", code && `Code: ${m.code.join(", ")}`].filter(Boolean).join(" "),
       },
     ),
   }
@@ -539,6 +596,7 @@ function mechPanel(s: Shown, id: string): Panel {
 
 /** What is compared, as a heading. */
 export function spanOf(P: Overview, pair: Pair): string {
+  if ("local" in pair) return `Local (${P.local?.branch ?? "working tree"})`
   if ("change" in pair) return `With #${pair.change}`
   const step = stepOf(P, pair)
   if (step) return step.number !== undefined ? `In #${step.number}` : `On ${day(step.at)}`
@@ -777,6 +835,11 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
   ]
 
   if (c) {
+    const planRows = Object.entries(D.planDiffs ?? {}).map(([path, diff]): Row => ({
+      name: diff.after?.title ?? diff.before?.title ?? planName(path),
+      note: !diff.before ? "Plan added" : !diff.after ? "Plan removed" : "Plan edited — click to read diff",
+      go: { plan: path },
+    }))
     return {
       title: lead?.title ?? c.title,
       meta: `#${c.number}${c.draft ? ", a draft" : ""}, opened ${dayAndYear(c.opened)}.${lead ? ` ${lead.meta}` : reachOf}${part}`,
@@ -785,9 +848,27 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
         c.breaks.length > 0 && { title: "The check would fail", look: "bad", text: c.breaks.map(W) },
         ...(lead?.groups ?? []),
         !!lead && !!c.says && says,
+        planRows.length > 0 && { title: "Plans changed", rows: planRows },
         ...body,
         ...beside(P, c, files),
         page(`pull/${c.number}`),
+      ),
+    }
+  }
+  if (pair && "local" in pair && P.local) {
+    const planRows = Object.entries(D.planDiffs ?? {}).map(([path, diff]): Row => ({
+      name: diff.after?.title ?? diff.before?.title ?? planName(path),
+      note: !diff.before ? "Plan added" : !diff.after ? "Plan removed" : "Plan edited — click to read diff",
+      go: { plan: path },
+    }))
+    const localBreaks = P.local.problems.map((x) => `\`${x.file}\`: ${x.say}`)
+    return {
+      title: `Local working tree (${P.local.branch})`,
+      meta: `${P.local.dirty ? "Uncommitted changes present. " : ""}${some(P.local.changedFiles, "file differs", "files differ")} from ${P.main.name}.${reachOf}${part}`,
+      groups: groups(
+        localBreaks.length > 0 && { title: "Check problems on disk", look: "bad", text: localBreaks.map(W) },
+        planRows.length > 0 && { title: "Plans changed locally", rows: planRows },
+        ...body,
       ),
     }
   }
@@ -811,6 +892,75 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
       },
       ...body,
       page(`compare/${P.since!.id}...${P.main.commit}`),
+    ),
+  }
+}
+
+/** Inline plan reader with word-by-word diff when a comparison edited the plan. */
+function planPanel(s: Shown, path: string): Panel {
+  const { P, g, pair, after, clean } = s
+  const D = comparedOf(P, pair)
+  const diff = D?.planDiffs?.[path]
+  const doc: PlanDoc | undefined = diff ? (after ? diff.after : diff.before) : P.plans?.[path]
+  const W = (t: string) => bits(P, t, [], g.M)
+  if (!doc && !diff) {
+    return {
+      title: planName(path),
+      meta: path,
+      groups: [{ text: [x("This plan is not bundled on the page.")], points: [[{ k: "Open file", href: outside(P, path) }]] }],
+    }
+  }
+  const owners = g.ids.filter((id) => !g.M[id]!.gone && g.M[id]!.plans.includes(path))
+  const fakeMech = (d: PlanDoc): Mech => ({
+    name: d.title,
+    area: "",
+    state: "planned",
+    needs: [],
+    text: d.text,
+    points: d.points,
+    design: [],
+    sections: d.sections,
+    plans: [],
+    code: [],
+    switches: [],
+  })
+  const showDiff = !!(diff?.before && diff?.after && after && !clean)
+  const r = showDiff ? rewrite(fakeMech(diff!.before!), fakeMech(diff!.after!)) : undefined
+  const bodyGroups: Group[] = !doc
+    ? [{ text: [x(after ? "This plan was removed in this change." : "This plan did not exist yet before this change.")] }]
+    : r?.edited
+      ? r.parts.map((p) => ({
+          ...(p.title !== undefined ? { title: p.title } : {}),
+          text: p.text.map((t) => asBits(P, t, g.M)),
+          points: p.points.map((t) => asBits(P, t, g.M)),
+          ...(p.edited ? { look: "edited" as const } : {}),
+          ...(p.is ? { is: p.is } : {}),
+        }))
+      : [
+          ...(doc.text.length + doc.points.length > 0 ? [{ text: doc.text.map(W), points: doc.points.map(W) }] : []),
+          ...doc.sections.map((sec): Group => ({ title: sec.title, text: sec.text.map(W), points: sec.points.map(W) })),
+        ]
+  return {
+    title: doc?.title ?? diff?.before?.title ?? planName(path),
+    meta: `${path}${showDiff ? " · Showing changes word by word" : ""}`,
+    groups: groups(
+      showDiff && {
+        look: "first",
+        text: [x("Edited in this comparison.")],
+        more: { words: clean ? "Show what changed in the plan" : "Show only the new text", go: { clean: !clean } },
+      },
+      owners.length > 0 && {
+        title: "Mechanics using this plan",
+        rows: owners.map((id) => line(P, g, id, `${stateName(g.M[id]!)}${g.M[id]!.agreed ? `, agreed ${day(g.M[id]!.agreed!)}` : ""}`)),
+      },
+      {
+        acts: [
+          { words: "Plan / revise with agent", deed: { do: "quickTask", intent: "plan", plan: path, ...(owners[0] ? { id: owners[0] } : {}) } },
+          ...(owners[0] ? [{ words: "Build from this plan", deed: { do: "quickTask" as const, intent: "build" as const, plan: path, id: owners[0] } }] : []),
+        ],
+      },
+      ...bodyGroups,
+      { points: [[{ k: "Open raw file", href: outside(P, path) }]] },
     ),
   }
 }
@@ -903,6 +1053,8 @@ export function panelOf(s: Shown, view: View): Panel {
   switch (view.k) {
     case "mech":
       return mechPanel(s, view.id)
+    case "plan":
+      return planPanel(s, view.path)
     case "changes":
       return changesPanel(s)
     case "results":

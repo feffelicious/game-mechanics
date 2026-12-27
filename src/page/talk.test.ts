@@ -3,11 +3,22 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { answersOf } from "../overview/answers.ts"
 import { hopper, type Hopper } from "../overview/hopper.fixture.ts"
 import type { Answers, Overview } from "../overview/types.ts"
-import { start } from "./app.ts"
+import { hashOf, headline, opening, sidesOf, start } from "./app.ts"
 import { panelWith } from "./drafts.ts"
 import { layOut } from "./map.ts"
 import { comparedOf, type Pair, type Panel, type Speech, type View } from "./panels.ts"
-import { agreementOf, answeredBy, fatesOf, storeOf, talkFrom, taskOf, type Remark, type Talk } from "./talk.ts"
+import {
+  agreementOf,
+  answeredBy,
+  composeTaskPrompt,
+  fatesOf,
+  storeOf,
+  talkFrom,
+  taskOf,
+  taskTitleOf,
+  type Remark,
+  type Talk,
+} from "./talk.ts"
 import { bits, type Bit } from "./words.ts"
 
 let game: Hopper
@@ -831,5 +842,175 @@ describe("the page with comments", () => {
     expect(copied.project).toBe(P.project)
     expect(copied.title).toBe(P.title)
     expect(copied.remarks[0].id).toBe("b1")
+  })
+})
+
+describe("inline plans, local diff, and task prompts", () => {
+  it("renders bundled plans inline and diffs edited plans word by word", () => {
+    const plain = show({ k: "plan", path: "docs/plans/1-climb.md" }, undefined)
+    expect(plain[0]).toBe("Climb")
+    expect(plain).toContain("# Mechanics using this plan")
+    expect(plain.some((l) => String(l).includes("Wall climb"))).toBe(true)
+
+    const diffed = show({ k: "plan", path: "docs/plans/1-climb.md" }, { change: 18 })
+    expect(diffed[1]).toContain("Showing changes word by word")
+    expect(diffed).toContain("Edited in this comparison.")
+  })
+
+  it("composes intent-based prompts and local/plan/work URLs", () => {
+    const planPrompt = composeTaskPrompt(P, {
+      intent: "plan",
+      delivery: "direct",
+      notes: ["ice"],
+      instructions: "Decide how fast it melts.",
+      remarks: [],
+    })
+    expect(planPrompt).toContain("Plan task for Hopper")
+    expect(planPrompt).toContain("**Ice** (`docs/mechanics/ice.md`, state: `idea`)")
+    expect(planPrompt).toContain("Depends on: `run` (live)")
+    expect(planPrompt).toContain("Decide how fast it melts.")
+    expect(planPrompt).toContain("Delivery: work directly")
+    expect(taskTitleOf(P, { intent: "build", delivery: "draft-pr", notes: ["climb"], instructions: "", remarks: [] })).toBe(
+      "Build: Wall climb",
+    )
+
+    const withLocal = game.ask({ pulls: [], includeLocal: true, source: "local" })
+    expect(headline(withLocal, { local: true }, true)[0]).toBe("Your local working tree.")
+    expect(headline(withLocal, undefined, true)[0]).toContain("Working tree")
+    expect(sidesOf(withLocal, { local: true })[0]).toEqual(["Before", "main"])
+    expect(hashOf(opening(withLocal, "#local="))).toBe("#local=")
+    expect(hashOf(opening(withLocal, "#plan=docs%2Fplans%2F1-climb.md"))).toBe("#plan=docs%2Fplans%2F1-climb.md")
+    expect(hashOf(opening(withLocal, "#view=work"))).toBe("#view=work")
+  })
+})
+
+describe("the live workbench page", () => {
+  const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const shown = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter((el) => !el.closest(".hid"))
+  const button = (words: string) => shown("button").find((b) => b.textContent!.includes(words) && !b.dataset["id"])!
+  const note = (id: string) => $(`[data-id=${id}]`)
+  const title = () => $("#head")?.textContent
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+
+  let disk: ReturnType<typeof memory>
+  let tasks: Record<string, unknown>[]
+  let calls: { url: string; method: string; body?: Record<string, unknown> }[]
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: new Date("2026-02-11T12:00:00") })
+    vi.stubGlobal("scrollTo", () => {})
+    Object.assign(window, { innerWidth: 1440, innerHeight: 780 })
+    Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true })
+    Object.defineProperty(HTMLElement.prototype, "offsetParent", { get: () => document.body, configurable: true })
+    disk = memory()
+    tasks = []
+    calls = []
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? "GET").toUpperCase()
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined
+      calls.push({ url, method, ...(body ? { body } : {}) })
+      if (url === "/api/tasks" && method === "GET") {
+        return { ok: true, status: 200, json: async () => ({ tasks, talk: null }) }
+      }
+      if (url === "/api/tasks" && method === "POST") {
+        const created = {
+          id: "t-1",
+          intent: body!["intent"],
+          delivery: body!["delivery"],
+          status: "waiting_for_human",
+          title: body!["title"],
+          notes: body!["notes"],
+          prompt: body!["prompt"],
+          createdAt: "2026-02-11T12:00:00Z",
+          updatedAt: "2026-02-11T12:00:00Z",
+          updates: [{ at: "2026-02-11T12:00:00Z", by: "agent", message: "Checking ice physics." }],
+          questions: [{ id: "q-1", at: "2026-02-11T12:00:00Z", question: "Melt speed?", options: ["Fast", "Slow"] }],
+        }
+        tasks = [created]
+        return { ok: true, status: 201, json: async () => ({ task: created }) }
+      }
+      if (url === "/api/tasks/t-1/answer" && method === "POST") {
+        ;(tasks[0]!["questions"] as { answer?: string }[])[0]!.answer = String(body!["answer"])
+        tasks[0]!["status"] = "working"
+        return { ok: true, status: 200, json: async () => ({ task: tasks[0] }) }
+      }
+      if (url === "/api/edit/agreed" && method === "POST") {
+        const next: Overview = {
+          ...plainP,
+          source: "local",
+          mechanics: { ...plainP.mechanics, ice: { ...plainP.mechanics["ice"]!, agreed: String(body!["date"]) } },
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, overview: next }) }
+      }
+      if (url === "/api/edit/roadmap" && method === "POST") {
+        return { ok: true, status: 200, json: async () => ({ ok: true, overview: { ...plainP, source: "local" } }) }
+      }
+      if (url === "/api/edit/idea" && method === "POST") {
+        return { ok: true, status: 201, json: async () => ({ id: "glider", file: "docs/mechanics/glider.md", overview: { ...plainP, source: "local" } }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ ...plainP, source: "local" }) }
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it("shows live header controls, dispatches tasks, answers agent questions, and triggers safe owner edits", async () => {
+    const liveData: Overview = {
+      ...plainP,
+      source: "local",
+      local: { branch: "feat/wb", dirty: true, changedFiles: 1, problems: [], compared: plainP.changes[0]!.compared },
+    }
+    location.hash = ""
+    document.body.innerHTML = `<div id="app"></div><script type="application/json" id="data"></script><script type="application/json" id="live"></script>`
+    $("#data").textContent = JSON.stringify(liveData)
+    $("#live").textContent = JSON.stringify({ mcpUrl: "http://127.0.0.1:4173/mcp", source: "local", branch: "feat/wb", folder: "docs/mechanics" })
+    start(() => disk)
+    await settle()
+
+    expect(shown(".seg button").map((b) => b.textContent)).toContain("Workbench")
+    expect($(".live-bar").textContent).toContain("Local (feat/wb)")
+    expect($(".live-bar").textContent).toContain("Diff local (1)")
+
+    // Pick up Ice, mark agreed today, then click Plan -> opens Workbench with Ice preselected.
+    note("ice").click()
+    button("Mark agreed today").click()
+    await settle()
+    expect(calls.some((c) => c.url === "/api/edit/agreed" && c.body?.["id"] === "ice")).toBe(true)
+
+    button("Plan").click()
+    expect(title()).toBe("Workbench")
+    const field = shown("[data-key='work:instructions']")[0] as HTMLTextAreaElement
+    field.value = "Draft a melt curve."
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+    button("Send to connected agent").click()
+    await settle()
+
+    expect(calls.some((c) => c.url === "/api/tasks" && c.method === "POST" && c.body?.["intent"] === "plan")).toBe(true)
+    expect($(".panel").textContent).toContain("Question: Melt speed?")
+    button("Fast").click()
+    await settle()
+    expect(calls.some((c) => c.url === "/api/tasks/t-1/answer" && c.body?.["answer"] === "Fast")).toBe(true)
+
+    // Inline "+ Add a new idea file" form
+    button("+ Add a new idea file").click()
+    const nameInput = $(".idea-form input") as HTMLInputElement
+    nameInput.value = "Glider"
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }))
+    button("Create idea file").click()
+    await settle()
+    expect(calls.some((c) => c.url === "/api/edit/idea" && c.body?.["name"] === "Glider")).toBe(true)
+
+    // Roadmap reorder arrows in What's next
+    button("What’s next").click()
+    const downBtn = shown(".row-act").find((b) => b.textContent === "↓")!
+    downBtn.click()
+    await settle()
+    expect(calls.some((c) => c.url === "/api/edit/roadmap")).toBe(true)
   })
 })

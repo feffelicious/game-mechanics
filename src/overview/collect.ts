@@ -1,14 +1,14 @@
 /** Everything the page shows, from the main branch, its history and the open changes. */
-import { holds, inCommit, type Files } from "../files.ts"
+import { holds, inCommit, onDisk, type Files } from "../files.ts"
 import { CONFIG, findIn, loadAndCheck } from "../load.ts"
 import { parseMechanic } from "../parse.ts"
 import type { Config, Found, Mechanic, Source } from "../types.ts"
 import { valuesOf } from "../values.ts"
 import { answersOf } from "./answers.ts"
 import { compare, type Side } from "./compare.ts"
-import { mechOf, noticeOf, roadmapOf, saysOf } from "./describe.ts"
+import { mechOf, noticeOf, planOf, roadmapOf, saysOf } from "./describe.ts"
 import type { Pull, Repo } from "./repo.ts"
-import type { Change, Mech, Overview, Step } from "./types.ts"
+import type { Change, LocalView, Mech, Overview, PlanDoc, Step } from "./types.ts"
 
 /** Changes that went in which the page can open one by one. A longer absence is still compared whole. */
 const MOST_STEPS = 150
@@ -26,6 +26,10 @@ export type Asked = {
   /** The commit to show, and what its branch is called. */
   now: string
   branch: string
+  /** When true, also compare the working tree on disk against `now`. */
+  includeLocal?: boolean
+  /** Show the working tree on disk as the primary wall instead of `now` (used by `mechanics serve`). */
+  source?: "main" | "local"
   pulls?: Pull[]
   pullsMissing?: string
   stale?: string
@@ -49,6 +53,35 @@ export function collect(asked: Asked): Overview {
     return Object.fromEntries(raw.map((m) => [m.id, mechOf(m, folder, ids, config.plans?.folder ?? folder, found, groups)]))
   }
 
+  const plansOf = (rawPlans: Record<string, string>, config: Config, ids: ReadonlySet<string>): Record<string, PlanDoc> => {
+    const planDir = config.plans?.folder
+    if (!planDir) return {}
+    const ignored = new Set(config.plans?.ignore ?? [])
+    return Object.fromEntries(
+      Object.entries(rawPlans)
+        .filter(([name]) => !ignored.has(name))
+        .map(([name, text]) => {
+          const path = `${planDir}/${name}`
+          return [path, planOf(path, text, folder, ids)]
+        }),
+    )
+  }
+
+  const fromFiles = (files: Files): Version => {
+    const { mechanics: raw, plans: rawPlans, ...l } = loadAndCheck(files, folder)
+    const ids = new Set(raw.map((m) => m.id))
+    return {
+      ...l,
+      files,
+      raw,
+      told: true,
+      has: files.exists,
+      values: valuesOf(files, l.config, l.found),
+      mechanics: mechsOf(raw, l.config, l.found),
+      plans: plansOf(rawPlans, l.config, ids),
+    }
+  }
+
   /** The game at a commit, or in a tree that a merge would make. */
   const version = (at: string): Version => {
     const before = kept.get(at)
@@ -56,19 +89,10 @@ export function collect(asked: Asked): Overview {
     const files = inCommit(repo.root, at)
     let made: Version
     if (files.exists(`${folder}/${CONFIG}`)) {
-      const { mechanics: raw, ...l } = loadAndCheck(files, folder)
-      made = {
-        ...l,
-        files,
-        raw,
-        told: true,
-        has: files.exists,
-        values: valuesOf(files, l.config, l.found),
-        mechanics: mechsOf(raw, l.config, l.found),
-      }
+      made = fromFiles(files)
     } else {
       // From before the mechanics had files: today's words, and only what the code itself can say about then.
-      const { config, raw } = now
+      const { config, raw } = mainNow
       const namesIn = (s: Source) => (files.exists(s.file) ? findIn(files.read([s.file])[0]!, s) : [])
       const found = Object.fromEntries(Object.entries(config.owned).map(([group, { from }]) => [group, from.flatMap(namesIn)]))
       const mechanics: Record<string, Mech> = {}
@@ -76,7 +100,7 @@ export function collect(asked: Asked): Overview {
         if (m.code.length > 0 && !m.code.some(files.exists)) continue
         const read = m.switches.filter((s) => s.value !== undefined)
         // A switch that wasn't there yet had nothing to switch on.
-        const unread = now.mechanics[id]!.switches.some((s) => s.value !== undefined) && read.length === 0
+        const unread = mainNow.mechanics[id]!.switches.some((s) => s.value !== undefined) && read.length === 0
         const on = read.every((s) => s.value === "true")
         if (!unread) mechanics[id] = read.length === 0 ? m : { ...m, state: on ? "live" : m.state === "live" ? "off" : m.state }
       }
@@ -87,7 +111,10 @@ export function collect(asked: Asked): Overview {
   }
 
   if (!inCommit(repo.root, asked.now).exists(`${folder}/${CONFIG}`)) throw new Error(`There is no ${folder}/${CONFIG} on ${asked.branch}.`)
-  const now: Version = version(asked.now)
+  const mainNow: Version = version(asked.now)
+  const diskFiles = asked.includeLocal || asked.source === "local" ? onDisk(repo.root) : undefined
+  const diskNow: Version | undefined = diskFiles?.exists(`${folder}/${CONFIG}`) ? fromFiles(diskFiles) : undefined
+  const now: Version = asked.source === "local" && diskNow ? diskNow : mainNow
   const { config } = now
   const game = config.game_code === undefined ? () => false : (f: string) => new RegExp(config.game_code!).test(f)
   const between = (a: string, b: string, whole: boolean) =>
@@ -252,19 +279,35 @@ export function collect(asked: Asked): Overview {
       ),
   )
   const shared = loose.filter((f) => holds(Object.values(config.shared ?? {}).flat(), f)).length
-  const idOf = (file: string) =>
-    file.startsWith(`${folder}/`) && ids.has(file.slice(folder.length + 1, -3)) ? { id: file.slice(folder.length + 1, -3) } : {}
+  const idOf = (file: string, knownIds = ids) =>
+    file.startsWith(`${folder}/`) && knownIds.has(file.slice(folder.length + 1, -3)) ? { id: file.slice(folder.length + 1, -3) } : {}
+  let local: LocalView | undefined
+  if (diskNow) {
+    const localChanged = repo.changedWorktree(asked.now)
+    const localIds = new Set(Object.keys(diskNow.mechanics))
+    local = {
+      branch: repo.branch(),
+      dirty: repo.isDirty(),
+      changedFiles: localChanged.length,
+      problems: diskNow.problems.map((x) => ({ ...idOf(x.file, localIds), ...x })),
+      compared: compare(diskNow.config, now.mechanics, mainNow, diskNow, localChanged, true),
+    }
+  }
+  const hasPlans = now.plans && Object.keys(now.plans).length > 0
   return {
     title: config.title,
     project: repo.project(folder, asked.page),
     made: asked.made,
     main: { name: asked.branch, commit: short(history[0]!.id), at: history[0]!.at },
+    ...(asked.source !== undefined ? { source: asked.source } : {}),
     ...(asked.stale !== undefined ? { stale: asked.stale } : {}),
     links: asked.links,
     ...(asked.page !== undefined ? { repo: asked.page } : {}),
     folder,
+    ...(config.plans?.folder !== undefined ? { plansFolder: config.plans.folder } : {}),
     areas: config.areas,
     mechanics: now.mechanics,
+    ...(hasPlans ? { plans: now.plans } : {}),
     roadmap: road.rows,
     todo: road.todo,
     problems: now.problems.map((x) => ({ ...idOf(x.file), ...x })),
@@ -276,6 +319,7 @@ export function collect(asked: Asked): Overview {
     changes: changes.reverse(),
     ...(changesMissing !== undefined ? { changesMissing } : {}),
     ...(ends ? { since: ends } : {}),
+    ...(local ? { local } : {}),
     steps,
     ...(pool.length > 0 ? { pool } : {}),
   }

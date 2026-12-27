@@ -168,8 +168,30 @@ describe("an open change", () => {
     expect(changesMissing).toBe("Not fetched, and so not here: #15.")
   })
 
-  it("that edits only a plan touches no mechanic", () => {
-    expect(change(18)).toMatchObject({ notice: "none", compared: { plans: ["climb"], mark: {}, files: 0 } })
+  it("that edits only a plan touches no mechanic, and carries a plan diff", () => {
+    const c = change(18)
+    expect(c).toMatchObject({ notice: "none", compared: { plans: ["climb"], mark: {}, files: 0 } })
+    expect(c.compared.planDiffs?.["docs/plans/1-climb.md"]).toMatchObject({
+      before: { title: "Climb" },
+      after: { title: "Climb" },
+    })
+  })
+
+  it("bundles plans inline and collects the local working tree when asked", () => {
+    expect(P.plans?.["docs/plans/1-climb.md"]).toMatchObject({ title: "Climb" })
+    const file = join(game.root, "docs/mechanics/ice.md")
+    const before = readFileSync(file, "utf8")
+    try {
+      writeFileSync(file, before + "\nExtra local note.\n")
+      const withLocal = game.ask({ pulls: [], includeLocal: true, source: "local" })
+      expect(withLocal.source).toBe("local")
+      expect(withLocal.local?.dirty).toBe(true)
+      expect(withLocal.local?.changedFiles).toBeGreaterThanOrEqual(1)
+      expect(withLocal.local?.compared.stated.some((s) => s.id === "ice")).toBe(true)
+      expect(withLocal.mechanics["ice"]!.text.join(" ")).toContain("Extra local note.")
+    } finally {
+      writeFileSync(file, before)
+    }
   })
 })
 

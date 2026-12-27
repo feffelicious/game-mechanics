@@ -4,7 +4,19 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { backupOf, cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import {
+  backupOf,
+  cardField,
+  countsOf,
+  draftsToRead,
+  editKey,
+  fieldKey,
+  panelWith,
+  parcelKey,
+  parcelText,
+  waiting,
+  workbenchBadge,
+} from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -28,8 +40,9 @@ import {
   type Said,
   type Shown,
   type View,
+  type WorkbenchState,
 } from "./panels.ts"
-import { fatesOf, storeOf, talkFrom, type Remark, type Talk } from "./talk.ts"
+import { composeTaskPrompt, fatesOf, storeOf, talkFrom, taskTitleOf, type ClientTask, type Remark, type Talk } from "./talk.ts"
 import {
   boardOf,
   heldOf,
@@ -48,6 +61,8 @@ import {
 } from "./wall.ts"
 import { brief, clock, day, firstSentence, hasGap, LITS, missing, percent, some, type Bit, type Go, type Lit } from "./words.ts"
 
+type LiveConfig = { mcpUrl: string; source: "main" | "local"; branch: string; folder: string }
+type WorkState = Omit<WorkbenchState, "picked"> & { picked: Set<string> }
 type Look = { view: View; pair?: Pair | undefined; after: boolean; q: string; lit?: Lit | undefined }
 type Page = Look & {
   past: Look[]
@@ -78,6 +93,7 @@ type Page = Look & {
   copied?: { what: string; ok: boolean } | undefined
   restored?: string | undefined
   restoreWords: string
+  work: WorkState
 }
 
 const LOOKS_KEPT = 20
@@ -97,7 +113,16 @@ const today = (now = new Date()) =>
 
 /** @param storage where the comments are kept. The browser may refuse to hand it over, and everything works without */
 export function start(storage: () => Storage | undefined = () => localStorage) {
-  const P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
+  let P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
+  const liveEl = document.getElementById("live")
+  let liveCfg: LiveConfig | undefined
+  if (liveEl?.textContent) {
+    try {
+      liveCfg = JSON.parse(liveEl.textContent) as LiveConfig
+    } catch {
+      liveCfg = undefined
+    }
+  }
   const app = document.getElementById("app")!
   const page: Page = {
     ...opening(P, location.hash),
@@ -116,8 +141,36 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     tall: 0,
     writing: new Set(),
     restoreWords: "",
+    work: {
+      ...(liveCfg ? { live: { ...liveCfg, connected: false } } : {}),
+      tasks: [],
+      picked: new Set<string>(),
+      intent: "plan",
+      delivery: liveCfg ? "direct" : "draft-pr",
+      instructions: "",
+      replies: {},
+      idea: { name: "", area: Object.keys(P.areas)[0] ?? "", desc: "" },
+    },
   }
   const store = storeOf(P.project, storage)
+  let talkTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleTalkSync = () => {
+    if (!page.work.live || typeof fetch !== "function") return
+    clearTimeout(talkTimer)
+    talkTimer = setTimeout(() => {
+      if (!app.isConnected) return
+      void fetch("/api/talk", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(store.talk),
+      }).catch(() => {})
+    }, 250)
+  }
+  const rawChange = store.change
+  store.change = (fn) => {
+    rawChange(fn)
+    scheduleTalkSync()
+  }
   let wallAt = 0
   let landing: ReturnType<typeof setTimeout> | undefined
   let pointing: ReturnType<typeof setTimeout> | undefined
@@ -136,6 +189,92 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     let found = byLayout.get(g)
     if (!found) byLayout.set(g, (found = linksOf(g, w)))
     return found
+  }
+
+  // ── Live workbench sync (only active when served by `mechanics serve`) ────────────────────────────────────────────
+  function applyOverview(next: Overview) {
+    P = next
+    layouts.clear()
+    walls.clear()
+    if (page.work.live) {
+      page.work.live.source = next.source ?? page.work.live.source
+      if (next.local?.branch) page.work.live.branch = next.local.branch
+    }
+    if (page.work.idea.area === "" || !(page.work.idea.area in P.areas)) {
+      page.work.idea.area = Object.keys(P.areas)[0] ?? ""
+    }
+    if (page.view.k === "mech" && !layout().M[page.view.id]) page.view = { k: "wall" }
+    if (page.pair && "local" in page.pair && !P.local) {
+      page.pair = undefined
+      if (page.view.k === "cmp") page.view = { k: "wall" }
+    }
+    if (app.isConnected) draw()
+  }
+  async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const headers: Record<string, string> = {
+      ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers as Record<string, string> | undefined),
+    }
+    const res = await fetch(url, { ...init, ...(Object.keys(headers).length > 0 ? { headers } : {}) })
+    const body = (await res.json().catch(() => ({}))) as T & { error?: string | { message?: string } }
+    if (!res.ok) {
+      const msg = typeof body.error === "string" ? body.error : body.error?.message
+      throw new Error(msg ?? `Request failed (${res.status}).`)
+    }
+    return body
+  }
+  async function fetchTasks(hydrateTalk = false) {
+    if (!page.work.live || typeof fetch !== "function" || !app.isConnected) return
+    try {
+      const data = await apiJson<{ tasks: ClientTask[]; talk?: unknown }>("/api/tasks")
+      if (!app.isConnected) return
+      page.work.tasks = data.tasks ?? []
+      if (hydrateTalk && data.talk && store.talk.remarks.length === 0 && Object.keys(store.talk.agreed).length === 0) {
+        const incoming = talkFrom(JSON.stringify(data.talk))
+        if (incoming.remarks.length > 0 || Object.keys(incoming.agreed).length > 0) {
+          rawChange((talk) => {
+            talk.remarks.push(...incoming.remarks)
+            Object.assign(talk.agreed, incoming.agreed)
+          })
+        }
+      }
+      draw()
+    } catch {
+      // keep current state on transient poll failures
+    }
+  }
+  async function fetchOverview(source: "main" | "local") {
+    if (!page.work.live || typeof fetch !== "function" || !app.isConnected) return
+    try {
+      const next = await apiJson<Overview>(`/api/overview?source=${encodeURIComponent(source)}`)
+      if (!app.isConnected) return
+      page.work.error = undefined
+      applyOverview(next)
+    } catch (e) {
+      if (!app.isConnected) return
+      page.work.error = (e as Error).message
+      draw()
+    }
+  }
+  async function refreshLive(fetchRemote = true) {
+    if (!page.work.live || typeof fetch !== "function" || !app.isConnected) return
+    page.work.busy = "refresh"
+    page.work.error = undefined
+    draw()
+    try {
+      const next = await apiJson<Overview>("/api/refresh", {
+        method: "POST",
+        body: JSON.stringify({ source: page.work.live.source, fetch: fetchRemote }),
+      })
+      if (!app.isConnected) return
+      page.work.busy = undefined
+      applyOverview(next)
+    } catch (e) {
+      if (!app.isConnected) return
+      page.work.busy = undefined
+      page.work.error = (e as Error).message
+      draw()
+    }
   }
 
   // ── What is shown ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -198,7 +337,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       page.at = to.mech
       if (been >= 0) backTo(page.past.length - trail().length + been)
       else go({ view: { k: "mech", id: to.mech } })
-    } else if ("talk" in to) go({ view: { k: "talk" } })
+    } else if ("plan" in to) go({ view: { k: "plan", path: to.plan } })
+    else if ("work" in to) go({ view: { k: "work" } })
+    else if ("local" in to) go({ view: { k: "cmp" }, pair: { local: true }, after: true, q: "", lit: undefined })
+    else if ("talk" in to) go({ view: { k: "talk" } })
     else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
 
@@ -221,6 +363,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           !(was.k === "results" && page.view.k === "results") &&
           (was.k !== page.view.k ||
             (was.k === "mech" && page.view.k === "mech" && was.id !== page.view.id) ||
+            (was.k === "plan" && page.view.k === "plan" && was.path !== page.view.path) ||
             !samePair(pair, page.pair))
         const nextHash = hashOf(page) || location.pathname + location.search
         if (pushes) history.pushState(null, "", nextHash)
@@ -342,7 +485,151 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     for (const el of app.querySelectorAll(".panel")) el.scrollTop = 0
     one("#head")?.focus({ preventScroll: phone() })
   }
+  function workInput() {
+    const { unsent } = waiting({
+      P,
+      g: layout(),
+      after: page.after,
+      all: page.all,
+      q: page.q,
+      talk: { talk: store.talk, kept: store.kept, writing: page.writing },
+    })
+    const notes = [...page.work.picked].filter((id) => id in P.mechanics)
+    const pull = page.work.pull ?? (page.pair && "change" in page.pair ? page.pair.change : undefined)
+    return {
+      intent: page.work.intent,
+      delivery: page.work.delivery,
+      notes,
+      instructions: page.work.instructions,
+      remarks: unsent,
+      ...(pull !== undefined ? { pull } : {}),
+      ...(page.work.plan !== undefined ? { plan: page.work.plan } : {}),
+    }
+  }
+  async function sendWorkTask() {
+    if (!page.work.live) return copyWorkTask()
+    const input = workInput()
+    const prompt = composeTaskPrompt(P, input)
+    if (
+      input.notes.length === 0 &&
+      input.instructions.trim() === "" &&
+      input.remarks.length === 0 &&
+      input.pull === undefined &&
+      input.plan === undefined
+    ) {
+      page.work.error = "Pick a mechanic or write instructions before sending."
+      return draw()
+    }
+    page.work.busy = "send"
+    page.work.error = undefined
+    page.work.notice = undefined
+    draw()
+    try {
+      await apiJson("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          intent: input.intent,
+          delivery: input.delivery,
+          title: taskTitleOf(P, input),
+          notes: input.notes,
+          ...(input.pull !== undefined ? { pull: input.pull } : {}),
+          items: input.remarks.map((r) => ({
+            ...(r.note !== undefined ? { note: r.note } : {}),
+            ...(r.name !== undefined ? { name: r.name } : {}),
+            words: r.words,
+          })),
+          prompt,
+        }),
+      })
+      if (input.remarks.length > 0) {
+        const ids = new Set(input.remarks.map((r) => r.id))
+        store.change((talk) => {
+          for (const r of talk.remarks) if (ids.has(r.id)) r.sent ??= today()
+        })
+      }
+      page.work.instructions = ""
+      page.work.picked.clear()
+      page.work.plan = undefined
+      page.work.pull = undefined
+      page.work.busy = undefined
+      page.work.notice = "Task sent to connected agents."
+      await fetchTasks(false)
+    } catch (e) {
+      page.work.busy = undefined
+      page.work.error = (e as Error).message
+      draw()
+    }
+  }
+  function copyWorkTask() {
+    const input = workInput()
+    const prompt = composeTaskPrompt(P, input)
+    copyText(prompt, (ok) => {
+      if (ok && input.remarks.length > 0) {
+        const ids = new Set(input.remarks.map((r) => r.id))
+        store.change((talk) => {
+          for (const r of talk.remarks) if (ids.has(r.id)) r.sent ??= today()
+        })
+      }
+      page.work.copiedKey = ok ? "task" : undefined
+      page.work.error = undefined
+      page.work.notice = ok ? undefined : "This browser wouldn’t copy it. Select the text below."
+      if (!ok) page.folds.add("task")
+      draw()
+    })
+  }
+  async function submitTaskAnswer(taskId: string, questionId: string, answer: string) {
+    if (!page.work.live || answer.trim() === "") return
+    page.work.error = undefined
+    try {
+      await apiJson(`/api/tasks/${encodeURIComponent(taskId)}/answer`, {
+        method: "POST",
+        body: JSON.stringify({ questionId, answer: answer.trim() }),
+      })
+      delete page.work.replies[`q:${questionId}`]
+      await fetchTasks(false)
+    } catch (e) {
+      page.work.error = (e as Error).message
+      draw()
+    }
+  }
+  async function submitTaskFeedback(taskId: string, message: string, opts: { cancel?: boolean } = {}) {
+    if (!page.work.live) return
+    const text = message.trim()
+    if (!opts.cancel && text === "") return
+    page.work.error = undefined
+    try {
+      await apiJson(`/api/tasks/${encodeURIComponent(taskId)}/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ message: text || "Cancelled by owner.", ...(opts.cancel ? { cancel: true } : {}) }),
+      })
+      delete page.work.replies[taskId]
+      await fetchTasks(false)
+    } catch (e) {
+      page.work.error = (e as Error).message
+      draw()
+    }
+  }
+
   function add(field: Field) {
+    if (field.key === "work:instructions") {
+      if (page.work.live) void sendWorkTask()
+      else copyWorkTask()
+      return
+    }
+    if (field.key.startsWith("reply:")) {
+      const taskId = field.key.slice(6)
+      const text = (page.work.replies[taskId] ?? "").trim()
+      if (text === "") return write(field.key)
+      void submitTaskFeedback(taskId, text)
+      return
+    }
+    if (field.key.startsWith("qans:")) {
+      const [, taskId = "", qId = ""] = field.key.split(":")
+      const text = (page.work.replies[`q:${qId}`] ?? "").trim()
+      if (text === "") return write(field.key)
+      void submitTaskAnswer(taskId, qId, text)
+      return
+    }
     if (field.key === "restore") {
       const rawText = page.restoreWords.trim()
       if (rawText === "") return write(field.key)
@@ -406,6 +693,21 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       .querySelector<HTMLElement>(`:not(.hid) > .groups [data-r="${CSS.escape(id)}"] button, .panel [data-r="${CSS.escape(id)}"] button`)
       ?.focus()
   function type(field: Field, words: string) {
+    if (field.key === "work:instructions") {
+      page.work.instructions = words
+      page.work.error = undefined
+      page.work.notice = undefined
+      return draw()
+    }
+    if (field.key.startsWith("reply:")) {
+      page.work.replies[field.key.slice(6)] = words
+      return draw()
+    }
+    if (field.key.startsWith("qans:")) {
+      const qId = field.key.split(":")[2] ?? ""
+      page.work.replies[`q:${qId}`] = words
+      return draw()
+    }
     if (field.key === "restore") {
       page.restoreWords = words
       page.restored = undefined
@@ -480,6 +782,139 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     copyText(textOf(what), (ok) => copied(what, ok))
   }
   function act(deed: Deed, pressed: HTMLElement) {
+    if (deed.do === "togglePick") {
+      if (page.work.picked.has(deed.id)) page.work.picked.delete(deed.id)
+      else page.work.picked.add(deed.id)
+      page.work.copiedKey = undefined
+      return redraw(pressed)
+    }
+    if (deed.do === "clearPicked") {
+      page.work.picked.clear()
+      page.work.plan = undefined
+      page.work.pull = undefined
+      page.work.copiedKey = undefined
+      return redraw(pressed)
+    }
+    if (deed.do === "quickTask") {
+      page.work.intent = deed.intent
+      if (deed.id !== undefined) page.work.picked.add(deed.id)
+      if (deed.plan !== undefined) page.work.plan = deed.plan
+      if (deed.pull !== undefined) page.work.pull = deed.pull
+      page.work.error = undefined
+      page.work.notice = undefined
+      page.work.copiedKey = undefined
+      go({ view: { k: "work" } })
+      write("work:instructions")
+      return
+    }
+    if (deed.do === "setIntent") {
+      page.work.intent = deed.intent
+      page.work.copiedKey = undefined
+      return redraw(pressed)
+    }
+    if (deed.do === "setDelivery") {
+      page.work.delivery = deed.delivery
+      page.work.copiedKey = undefined
+      return redraw(pressed)
+    }
+    if (deed.do === "sendTask") return void sendWorkTask()
+    if (deed.do === "copyTask") return copyWorkTask()
+    if (deed.do === "copySnippet") {
+      return copyText(deed.text, (ok) => {
+        page.work.copiedKey = ok ? deed.key : undefined
+        page.work.notice = ok ? undefined : "This browser wouldn’t copy it. Select the command below."
+        draw()
+      })
+    }
+    if (deed.do === "answerTask") return void submitTaskAnswer(deed.taskId, deed.questionId, deed.answer)
+    if (deed.do === "agreeTask") {
+      if (!page.work.live) return
+      page.work.error = undefined
+      void apiJson(`/api/tasks/${encodeURIComponent(deed.taskId)}/agree`, {
+        method: "POST",
+        body: JSON.stringify({ on: today() }),
+      })
+        .then(() => fetchTasks(false))
+        .catch((e) => {
+          page.work.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "feedbackTask") {
+      return void submitTaskFeedback(deed.taskId, page.work.replies[deed.taskId] ?? "", {
+        ...(deed.cancel ? { cancel: true } : {}),
+      })
+    }
+    if (deed.do === "setAgreed") {
+      if (!page.work.live) return
+      const date = deed.date === "today" ? today() : deed.date
+      page.work.error = undefined
+      void apiJson<{ overview: Overview }>("/api/edit/agreed", {
+        method: "POST",
+        body: JSON.stringify({ id: deed.id, date }),
+      })
+        .then((res) => {
+          page.work.notice = date ? `Marked ${P.mechanics[deed.id]?.name ?? deed.id} agreed ${date}.` : `Cleared agreed date.`
+          applyOverview(res.overview)
+        })
+        .catch((e) => {
+          page.work.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "moveRoadmap") {
+      if (!page.work.live) return
+      const n = P.roadmap.length
+      const nextIdx = deed.index + deed.delta
+      if (nextIdx < 0 || nextIdx >= n) return
+      const order = Array.from({ length: n }, (_, i) => i)
+      ;[order[deed.index], order[nextIdx]] = [order[nextIdx]!, order[deed.index]!]
+      page.work.error = undefined
+      void apiJson<{ overview: Overview }>("/api/edit/roadmap", {
+        method: "POST",
+        body: JSON.stringify({ order }),
+      })
+        .then((res) => applyOverview(res.overview))
+        .catch((e) => {
+          page.work.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "createIdea") {
+      if (!page.work.live) return
+      const name = page.work.idea.name.trim()
+      const area = page.work.idea.area
+      const description = page.work.idea.desc.trim()
+      if (!name) {
+        page.work.error = "Give the new idea a name."
+        return draw()
+      }
+      page.work.busy = "idea"
+      page.work.error = undefined
+      page.work.notice = undefined
+      draw()
+      void apiJson<{ id: string; file: string; overview: Overview }>("/api/edit/idea", {
+        method: "POST",
+        body: JSON.stringify({ name, area, description }),
+      })
+        .then((res) => {
+          page.work.busy = undefined
+          page.work.idea.name = ""
+          page.work.idea.desc = ""
+          page.folds.delete("idea")
+          page.work.notice = `Created ${res.file}.`
+          applyOverview(res.overview)
+        })
+        .catch((e) => {
+          page.work.busy = undefined
+          page.work.error = (e as Error).message
+          draw()
+        })
+      return
+    }
     if (deed.do === "copy") return copy(deed.what)
     if (deed.do === "copyBackup") {
       return copyText(backupOf(P, store.talk), (ok) => {
@@ -696,16 +1131,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function onKey(e: KeyboardEvent) {
     if (!app.isConnected || e.defaultPrevented) return
     const at = e.target as HTMLElement
-    const isTyping = at.matches?.("input, textarea")
+    const isTyping = at.matches?.("input, textarea, select")
     // Out of a field first. What was typed in it stays, there and in the storage.
-    if (e.key === "Escape" && at.matches?.("textarea") && !e.isComposing) {
+    if (e.key === "Escape" && at.matches?.("textarea, select") && !e.isComposing) {
       e.preventDefault()
       return one("#head")?.focus({ preventScroll: true })
     }
     if (e.key === "Escape" && at.matches?.("input") && !e.isComposing) {
       e.preventDefault()
-      if (page.view.k === "results") set(page.lit ? { q: "" } : { q: "", view: { k: page.pair ? "cmp" : "wall" } })
-      else if (page.q !== "") set({ q: "" })
+      if (at.closest(".find")) {
+        if (page.view.k === "results") set(page.lit ? { q: "" } : { q: "", view: { k: page.pair ? "cmp" : "wall" } })
+        else if (page.q !== "") set({ q: "" })
+      }
       const note = page.at !== undefined ? noteOf(page.at) : null
       return (one("#head") ?? (isShown(note) ? note : one(".n[tabindex='0']")))?.focus({ preventScroll: true })
     }
@@ -835,6 +1272,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         ...(page.copied ? { copied: page.copied } : {}),
         ...(page.restored !== undefined ? { restored: page.restored } : {}),
       },
+      ...(page.work.live || page.view.k === "work" ? { work: page.work } : {}),
       P,
       g,
       after: page.after,
@@ -868,8 +1306,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function header(s: Shown): Drawn {
     const { pair, after } = s
     const c = changeOf(P, pair)
-    const inGame = !pair || (after ? "since" in pair : !!c && c.on.length === 0)
-    const tone = inGame ? "" : c ? " on" : " past"
+    const isLocal = !!pair && "local" in pair
+    const inGame = !pair || (after ? "since" in pair : (!!c && c.on.length === 0) || isLocal)
+    const tone = inGame ? "" : c || isLocal ? " on" : " past"
     const search_ = (e: Event) => {
       const q = (e.target as HTMLInputElement).value
       if (q.trim().length > 1) return set({ q, view: { k: "results" } })
@@ -897,6 +1336,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const n = P.problems.length
     // Both sides' words share one place, so the header is as tall in Before as in After and the wall stays put.
     const heads = pair ? [true, false] : [true]
+    const live = page.work.live
     return h(
       "header",
       { class: `top${pair ? " vs" : ""}${tone}` },
@@ -944,6 +1384,64 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           { type: "button", class: `trouble${inGame ? "" : " hid"}`, onclick: () => go({ view: { k: "wrong" } }) },
           `${some(n, "thing disagrees", "things disagree")} with the code`,
         ),
+      !!live &&
+        h(
+          "div",
+          { class: "live-bar", role: "group", "aria-label": "Live working tree controls" },
+          h(
+            "div",
+            { class: "live-src" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: live.source === "local" ? "y" : "",
+                "aria-pressed": String(live.source === "local"),
+                title: `Show local working tree (${live.branch})`,
+                onclick: () => {
+                  if (live.source !== "local") void fetchOverview("local")
+                },
+              },
+              `Local (${live.branch})`,
+              !!P.local?.dirty && h("span", { class: "dot", "aria-label": "uncommitted edits" }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: live.source === "main" ? "y" : "",
+                "aria-pressed": String(live.source === "main"),
+                title: `Show ${P.main.name}`,
+                onclick: () => {
+                  if (live.source !== "main") void fetchOverview("main")
+                },
+              },
+              P.main.name,
+            ),
+          ),
+          !!P.local &&
+            P.local.changedFiles > 0 &&
+            h(
+              "button",
+              {
+                type: "button",
+                class: `live-btn${isLocal ? " y" : ""}`,
+                onclick: () => follow({ local: true }),
+              },
+              `Diff local (${P.local.changedFiles})`,
+            ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "live-btn",
+              title: "Reload mechanics and open PRs",
+              disabled: page.work.busy === "refresh",
+              onclick: () => void refreshLive(true),
+            },
+            page.work.busy === "refresh" ? "Refreshing…" : "Refresh",
+          ),
+        ),
       h(
         "label",
         { class: "find" },
@@ -969,6 +1467,11 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const talk = `Comments${comments > 0 ? ` ${comments}` : ""}`
     const news = some(drafts, "draft", "drafts")
     const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
+    const isLocal = !!pair && "local" in pair
+    const wb = page.work.live ? workbenchBadge(page.work.tasks) : undefined
+    const wbWord = phone() ? "Work" : "Workbench"
+    const wbBase = wb && wb.active > 0 ? `${wbWord} ${wb.active}` : wbWord
+    const wbNews = wb && wb.waiting > 0 ? some(wb.waiting, "question", "questions") : undefined
     const tab = (name: string | Drawn[], on: boolean, next: Partial<Look>, only = false, says?: string) =>
       h(
         "button",
@@ -998,8 +1501,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             `${talk}, ${news} to read`,
           )
         : tab(talk, k === "talk", { view: { k: "talk" } }),
+      !!wb &&
+        (wbNews
+          ? tab(
+              [h("span", {}, wbBase), h("span", { class: "comma" }, ", "), h("span", { class: "news" }, wbNews)],
+              k === "work",
+              { view: { k: "work" } },
+              false,
+              `${wbBase}, ${wbNews} waiting`,
+            )
+          : tab(wbBase, k === "work", { view: { k: "work" } })),
       (!!pair || !!P.since) &&
-        tab(number !== undefined ? `#${number}` : "Compare", k === "cmp", {
+        tab(isLocal ? "Local" : number !== undefined ? `#${number}` : "Compare", k === "cmp", {
           view: { k: "cmp" },
           ...(pair ? {} : { pair: { since: true }, after: true }),
         }),
@@ -1590,6 +2103,68 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       isOpen && [
         g.said?.map(bubble),
         g.text?.map((t) => h("p", {}, t.map(bit))),
+        g.id === "new-idea-box" &&
+          h(
+            "div",
+            { key: "idea-form", class: "idea-form" },
+            h(
+              "label",
+              {},
+              h("span", {}, "Name"),
+              h("input", {
+                type: "text",
+                value: page.work.idea.name,
+                placeholder: "e.g. Wall jump",
+                oninput: (e: Event) => {
+                  page.work.idea.name = (e.target as HTMLInputElement).value
+                  page.work.error = undefined
+                  draw()
+                },
+              }),
+            ),
+            h(
+              "label",
+              {},
+              h("span", {}, "Area"),
+              h(
+                "select",
+                {
+                  value: page.work.idea.area,
+                  onchange: (e: Event) => {
+                    page.work.idea.area = (e.target as HTMLSelectElement).value
+                    draw()
+                  },
+                },
+                Object.entries(P.areas).map(([key, label]) =>
+                  h("option", { key, value: key, selected: page.work.idea.area === key }, label),
+                ),
+              ),
+            ),
+            h(
+              "label",
+              {},
+              h("span", {}, "What players do"),
+              h("textarea", {
+                value: page.work.idea.desc,
+                rows: 2,
+                placeholder: "One or two sentences describing the mechanic",
+                oninput: (e: Event) => {
+                  page.work.idea.desc = (e.target as HTMLTextAreaElement).value
+                  draw()
+                },
+              }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "main",
+                disabled: page.work.busy === "idea",
+                onclick: (e: MouseEvent) => act({ do: "createIdea" }, e.currentTarget as HTMLElement),
+              },
+              page.work.busy === "idea" ? "Creating…" : "Create idea file",
+            ),
+          ),
         !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
         !!g.points?.length &&
           h(
@@ -1626,7 +2201,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
   }
 
-  const row = (r: Row): Drawn =>
+  const rowInner = (r: Row): Drawn =>
     h(
       r.go ? "button" : "div",
       {
@@ -1657,6 +2232,39 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       ),
     )
 
+  const row = (r: Row): Drawn =>
+    !r.acts?.length
+      ? rowInner(r)
+      : h(
+          "div",
+          { class: "row-wrap" },
+          rowInner(r),
+          h(
+            "span",
+            { class: "row-acts" },
+            r.acts.map((a) =>
+              h(
+                "button",
+                {
+                  key: `${a.words} ${JSON.stringify(a.deed)}`,
+                  type: "button",
+                  class: "row-act",
+                  "aria-label":
+                    a.words === "↑"
+                      ? `Move ${r.name} up`
+                      : a.words === "↓"
+                        ? `Move ${r.name} down`
+                        : a.words === "×"
+                          ? `Remove ${r.name}`
+                          : a.words,
+                  onclick: (e: MouseEvent) => act(a.deed, e.currentTarget as HTMLElement),
+                },
+                a.words,
+              ),
+            ),
+          ),
+        )
+
   // Which draft answered a comment is worth knowing when that draft is no longer here to say it.
   const fates = fatesOf(P, store.talk.remarks)
   const answered = (r: Remark) => {
@@ -1677,6 +2285,40 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   })
 
   draw()
+  if (page.work.live) {
+    void fetchTasks(true)
+    if (typeof EventSource === "function") {
+      const es = new EventSource("/api/events")
+      const alive = () => {
+        if (app.isConnected) return true
+        es.close()
+        return false
+      }
+      es.onopen = () => {
+        if (!alive() || !page.work.live) return
+        page.work.live.connected = true
+        draw()
+      }
+      es.addEventListener("ready", () => {
+        if (!alive() || !page.work.live) return
+        page.work.live.connected = true
+        draw()
+      })
+      es.addEventListener("overview", () => {
+        if (!alive() || !page.work.live) return
+        void fetchOverview(page.work.live.source)
+      })
+      es.addEventListener("tasks", () => {
+        if (!alive()) return
+        void fetchTasks(false)
+      })
+      es.onerror = () => {
+        if (!alive() || !page.work.live) return
+        page.work.live.connected = false
+        draw()
+      }
+    }
+  }
   app.addEventListener("focusin", onFocus)
   app.addEventListener("focusout", onFocus)
   document.addEventListener("keydown", onKey)
@@ -1695,6 +2337,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
 export function headline(P: Overview, pair: Pair | undefined, after: boolean, now = Date.now()): [string, string] {
   const c = changeOf(P, pair)
   const step = stepOf(P, pair)
+  if (pair && "local" in pair) {
+    if (after) return ["Your local working tree.", `In colour, what changed compared to ${P.main.name}.`]
+    return [`The game in ${P.main.name}.`, ""]
+  }
   if (c && after)
     return [
       `With #${c.number}, which isn’t in the game.`,
@@ -1709,6 +2355,13 @@ export function headline(P: Overview, pair: Pair | undefined, after: boolean, no
   if (pair && "since" in pair && !after)
     return [`The game on ${day(P.since!.at)}.`, P.since!.compared.told ? "" : "The states shown are mostly today’s."]
   if (pair && after) return ["The game as it is now.", `In colour, what changed since ${day(P.since!.at)}.`]
+  if (P.source === "local") {
+    const branch = P.local?.branch ?? P.main.name
+    return [
+      `Working tree (${branch}).`,
+      `${P.local?.dirty ? "Uncommitted edits present. " : ""}Read ${clock(P.made)}.`,
+    ]
+  }
   const old = Math.floor((now - Date.parse(P.made)) / DAY)
   const read =
     P.stale !== undefined
@@ -1721,6 +2374,11 @@ export function headline(P: Overview, pair: Pair | undefined, after: boolean, no
 
 /** What stands on the two buttons, Before and After. */
 export function sidesOf(P: Overview, pair: Pair): [small: string, name: string][] {
+  if ("local" in pair)
+    return [
+      ["Before", P.main.name],
+      ["After", P.local?.branch ? `Local (${P.local.branch})` : "Local"],
+    ]
   const c = changeOf(P, pair)
   if (c)
     return [
@@ -1749,18 +2407,23 @@ export function opening(P: Overview, hash: string): Look {
     ? { change }
     : P.steps.some((s) => s.id === step)
       ? { step }
-      : words.has("since") && P.since
-        ? { since: true }
-        : undefined
+      : words.has("local") && P.local
+        ? { local: true }
+        : words.has("since") && P.since
+          ? { since: true }
+          : undefined
   const id = words.get("mechanic")
+  const plan = words.get("plan")
   const view = words.get("view")
   const state = words.get("state")
   const lit = state !== null && Object.hasOwn(LITS, state) ? (state as Lit) : undefined
   if (pair) Object.assign(at, { pair, view: { k: "cmp" }, ...(words.get("side") === "before" ? { after: false } : {}) })
   if (id !== null && layOut(P, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id } }
+  if (plan !== null && (P.plans?.[plan] || comparedOf(P, pair)?.planDiffs?.[plan])) return { ...at, view: { k: "plan", path: plan } }
   const q = words.get("find")
   if (q || lit) return { ...at, ...(q ? { q } : {}), ...(lit ? { lit } : {}), view: { k: "results" } }
   if (view === "comments") return { ...at, view: { k: "talk" } }
+  if (view === "work") return { ...at, view: { k: "work" } }
   if (view === "next" || view === "changes" || view === "check" || view === "wrong" || (view === "wall" && pair))
     return { ...at, view: { k: view } }
   return at
@@ -1769,12 +2432,15 @@ export function hashOf(at: Look): string {
   const words = new URLSearchParams()
   if (at.pair && "change" in at.pair) words.set("change", String(at.pair.change))
   if (at.pair && "step" in at.pair) words.set("step", at.pair.step)
+  if (at.pair && "local" in at.pair) words.set("local", "")
   if (at.pair && "since" in at.pair) words.set("since", "")
   if (at.pair && !at.after) words.set("side", "before")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)
+  if (at.view.k === "plan") words.set("plan", at.view.path)
   if (at.view.k === "results" && at.q) words.set("find", at.q)
   if (at.view.k === "results" && at.lit) words.set("state", at.lit)
   if (at.view.k === "talk") words.set("view", "comments")
+  if (at.view.k === "work") words.set("view", "work")
   if (["next", "changes", "check", "wrong"].includes(at.view.k) || (at.view.k === "wall" && at.pair)) words.set("view", at.view.k)
   const all = words.toString()
   return all === "" ? "" : `#${all}`

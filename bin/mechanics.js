@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
- * `mechanics` checks docs/mechanics against the code (src/main.ts), `mechanics map` draws it (src/overview/main.ts) and
- * `mechanics pre-push` is for the git hook (src/push.ts).
+ * `mechanics` checks docs/mechanics against the code (src/main.ts), `mechanics map` draws a static page (src/overview/main.ts),
+ * `mechanics serve` runs the live workbench + HTTP MCP server (src/serve/main.ts), `mechanics mcp` serves MCP over stdio
+ * (src/mcp/stdio.ts), `mechanics watch` streams workbench events as NDJSON (src/mcp/watch.ts), and `mechanics pre-push` is
+ * for the git hook (src/push.ts).
  *
  * Node runs TypeScript by itself, but refuses to for an installed package. The hook below lets it, for the files of this
  * package and no others, so there is nothing to build.
@@ -11,7 +13,13 @@ import module from "node:module"
 import { fileURLToPath } from "node:url"
 
 const { registerHooks, stripTypeScriptTypes } = module
-const COMMANDS = { map: "overview/main.ts", "pre-push": "push.ts" }
+const COMMANDS = {
+  map: "overview/main.ts",
+  serve: "serve/main.ts",
+  mcp: "mcp/stdio.ts",
+  watch: "mcp/watch.ts",
+  "pre-push": "push.ts",
+}
 const file = Object.hasOwn(COMMANDS, process.argv[2] ?? "") ? COMMANDS[process.argv.splice(2, 1)[0]] : "main.ts"
 
 if (!registerHooks || !stripTypeScriptTypes) {

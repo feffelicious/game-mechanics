@@ -1,0 +1,81 @@
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { createIdeaMechanic, ideaMarkdown, reorderRoadmap, reorderRoadmapText, setAgreedInText, setMechanicAgreed, slugOf } from "./edit.ts"
+import { hopper, type Hopper } from "./overview/hopper.fixture.ts"
+
+describe("owner file edits", () => {
+  const games: Hopper[] = []
+  const make = () => {
+    const g = hopper()
+    games.push(g)
+    return g
+  }
+  afterEach(() => {
+    while (games.length > 0) games.pop()!.end()
+  })
+
+  it("slugifies names cleanly", () => {
+    expect(slugOf("Wall Climb!")).toBe("wall-climb")
+    expect(slugOf("  Café & Dash 2  ")).toBe("cafe-dash-2")
+  })
+
+  it("sets, replaces, and clears agreed without disturbing the rest of a mechanic file", () => {
+    const plain = "---\nname: Ice\narea: levels\nstate: idea\ndepends_on: [run]\n---\n\nFloors that slide.\n"
+    const stamped = setAgreedInText(plain, "2026-03-01")
+    expect(stamped).toBe("---\nname: Ice\narea: levels\nstate: idea\nagreed: 2026-03-01\ndepends_on: [run]\n---\n\nFloors that slide.\n")
+    expect(setAgreedInText(stamped, "2026-04-12")).toBe(
+      "---\nname: Ice\narea: levels\nstate: idea\nagreed: 2026-04-12\ndepends_on: [run]\n---\n\nFloors that slide.\n",
+    )
+    expect(setAgreedInText(stamped, null)).toBe(plain)
+    // Preserves CRLF line endings on Windows.
+    const crlf = plain.replaceAll("\n", "\r\n")
+    expect(setAgreedInText(crlf, "2026-03-01")).toContain("state: idea\r\nagreed: 2026-03-01\r\n")
+    expect(() => setAgreedInText(plain, "tomorrow")).toThrow(/YYYY-MM-DD/)
+  })
+
+  it("reorders numbered roadmap entries while keeping multi-line items, intro, and trailing lists", () => {
+    const before =
+      "# Roadmap\n\nWhat comes next.\n\n1. **Play it.** With a friend\n   who has never seen it.\n2. [Wall climb](climb.md), for everyone.\n3. Ideas: [Ice](ice.md).\n\nNot mechanics:\n\n- A name for the cat.\n"
+    const after = reorderRoadmapText(before, [1, 2, 0])
+    expect(after).toBe(
+      "# Roadmap\n\nWhat comes next.\n\n1. [Wall climb](climb.md), for everyone.\n2. Ideas: [Ice](ice.md).\n3. **Play it.** With a friend\n   who has never seen it.\n\nNot mechanics:\n\n- A name for the cat.\n",
+    )
+    expect(() => reorderRoadmapText(before, [0, 0, 1])).toThrow(/Invalid roadmap order/)
+    expect(() => reorderRoadmapText(before, [0, 1])).toThrow(/Expected 3 positions/)
+  })
+
+  it("writes agreed, roadmap order, and new idea stubs on disk safely", () => {
+    const g = make()
+    const stamped = setMechanicAgreed(g.root, "docs/mechanics", "ice", "2026-03-10")
+    expect(stamped).toEqual({ file: "docs/mechanics/ice.md", agreed: "2026-03-10" })
+    expect(readFileSync(join(g.root, "docs/mechanics/ice.md"), "utf8")).toContain("agreed: 2026-03-10")
+
+    setMechanicAgreed(g.root, "docs/mechanics", "ice", null)
+    expect(readFileSync(join(g.root, "docs/mechanics/ice.md"), "utf8")).not.toContain("agreed:")
+
+    reorderRoadmap(g.root, "docs/mechanics", [1, 0, 2])
+    const road = readFileSync(join(g.root, "docs/mechanics/roadmap.md"), "utf8")
+    expect(road).toContain("1. [Wall climb](climb.md), for everyone.\n2. **Play it.**")
+
+    const created = createIdeaMechanic(g.root, "docs/mechanics", {
+      name: "Grapple hook",
+      area: "moves",
+      description: "Swing across wide gaps.",
+      dependsOn: ["jump"],
+    })
+    expect(created).toEqual({ id: "grapple-hook", file: "docs/mechanics/grapple-hook.md" })
+    expect(existsSync(join(g.root, created.file))).toBe(true)
+    expect(readFileSync(join(g.root, created.file), "utf8")).toBe(
+      ideaMarkdown({ name: "Grapple hook", area: "moves", description: "Swing across wide gaps.", dependsOn: ["jump"] }),
+    )
+
+    // Refuses duplicates, bad areas, path traversal, and unknown dependencies.
+    expect(() => createIdeaMechanic(g.root, "docs/mechanics", { name: "Grapple hook", area: "moves", description: "Again." })).toThrow(/already exists/)
+    expect(() => createIdeaMechanic(g.root, "docs/mechanics", { name: "X", area: "bogus", description: "Bad area." })).toThrow(/Unknown area/)
+    expect(() => setMechanicAgreed(g.root, "docs/mechanics", "../evil", "2026-03-10")).toThrow(/Invalid mechanic id/)
+    expect(() =>
+      createIdeaMechanic(g.root, "docs/mechanics", { name: "Jetpack", area: "moves", description: "Fly.", dependsOn: ["nope"] }),
+    ).toThrow(/Unknown dependency/)
+  })
+})

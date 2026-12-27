@@ -47,7 +47,7 @@ function configIn(text: string, file: string): Config {
 export function loadAndCheck(
   files: Files,
   folder: string,
-): { config: Config; mechanics: Mechanic[]; problems: Problem[]; found: Record<string, Found[]>; roadmap?: string } {
+): { config: Config; mechanics: Mechanic[]; problems: Problem[]; found: Record<string, Found[]>; plans: Record<string, string>; roadmap?: string } {
   const read = (path: string) => files.read([path])[0]!
   const { exists } = files
   const config = configIn(read(`${folder}/${CONFIG}`), `${folder}/${CONFIG}`)
@@ -90,5 +90,5 @@ export function loadAndCheck(
   }
   const roadmap = config.roadmap !== undefined && exists(config.roadmap) ? read(config.roadmap) : undefined
   problems.push(...check({ config, folder, mechanics, found, nothing, plans, exists, ...(roadmap !== undefined ? { roadmap } : {}) }))
-  return { config, mechanics, problems, found, ...(roadmap !== undefined ? { roadmap } : {}) }
+  return { config, mechanics, problems, found, plans, ...(roadmap !== undefined ? { roadmap } : {}) }
 }
