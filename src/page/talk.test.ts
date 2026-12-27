@@ -7,7 +7,7 @@ import { start } from "./app.ts"
 import { panelWith } from "./drafts.ts"
 import { layOut } from "./map.ts"
 import { comparedOf, type Pair, type Panel, type Speech, type View } from "./panels.ts"
-import { agreementOf, answeredBy, fatesOf, storeOf, talkFrom, taskOf, type Remark, type Talk } from "./talk.ts"
+import { agreementOf, answeredBy, composeWorkPrompt, fatesOf, storeOf, talkFrom, taskOf, type Remark, type Talk } from "./talk.ts"
 import { bits, type Bit } from "./words.ts"
 
 let game: Hopper
@@ -230,6 +230,45 @@ describe("what an agent gets", () => {
     expect(text).toMatch(/`platforms`, `run`|`run`, `platforms`/)
     expect(text).toContain("together with the code that makes it true, not before")
     expect(text).toContain("I haven’t answered your question.")
+  })
+
+  it("composes read-only Discuss/Review prompts without contradictory file-edit lines, and preserves extra mechanics + complete_task on Draft notes", () => {
+    const ask = composeWorkPrompt(P, {
+      intent: "ask",
+      delivery: "direct",
+      notes: ["ice"],
+      instructions: "Should ice interact with jump?",
+      remarks: [],
+    })
+    expect(ask.prompt).toContain("without editing files unless asked")
+    expect(ask.prompt).not.toContain("Apply changes directly on the current branch")
+    expect(ask.prompt).not.toContain("draft pull request")
+    expect(ask.prompt).toContain("complete_task")
+
+    const review = composeWorkPrompt(P, {
+      intent: "review",
+      delivery: "direct",
+      notes: [],
+      pull: 14,
+      instructions: "Check for gaps.",
+      remarks: [],
+    })
+    expect(review.prompt).toContain("pull request #14")
+    expect(review.prompt).not.toContain("Apply changes directly on the current branch")
+    expect(review.prompt).toContain("complete_task")
+
+    const draft = composeWorkPrompt(P, {
+      intent: "draft",
+      delivery: "draft-pr",
+      notes: ["ice", "run"],
+      instructions: "Keep it short.",
+      remarks: mine([{ note: "run", words: SKID }]),
+    })
+    expect(draft.prompt).toContain("## Answers to comments")
+    expect(draft.prompt).toContain("Also consider these related mechanics:")
+    expect(draft.prompt).toContain("Ice (docs/mechanics/ice.md")
+    expect(draft.prompt).toContain("check_mechanics")
+    expect(draft.prompt).toContain("complete_task")
   })
 })
 
@@ -843,6 +882,7 @@ describe("live local server mode in the page", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve()
   }
   const openLive = (data: Overview, boot: { source: "main" | "local"; branch: string; folder: string }, hash = "") => {
+    const disk = memory()
     history.replaceState(null, "", hash || "/")
     document.body.innerHTML =
       `<div id="app"></div>` +
@@ -850,7 +890,7 @@ describe("live local server mode in the page", () => {
       `<script type="application/json" id="live"></script>`
     $("#data").textContent = JSON.stringify(data)
     $("#live").textContent = JSON.stringify(boot)
-    start(() => memory())
+    start(() => disk)
   }
   let fetchMock: ReturnType<typeof vi.fn>
 
@@ -1011,5 +1051,334 @@ describe("live local server mode in the page", () => {
     expect(location.hash).toBe("#local=")
     expect($("#head").textContent).toContain("Local working tree")
   })
+
+  it("unifies Comments and Tasks: auto-excludes unrelated comments on mechanic tasks, supports per-comment toggles, keeps honest queued notices, and hides delivery on Discuss/Review", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    const openWorkbench = (hash = "") => {
+      const disk = memory()
+      history.replaceState(null, "", hash || "/")
+      document.body.innerHTML =
+        `<div id="app"></div>` +
+        `<script type="application/json" id="data"></script>` +
+        `<script type="application/json" id="live"></script>`
+      $("#data").textContent = JSON.stringify(localP)
+      $("#live").textContent = JSON.stringify({
+        source: "local",
+        branch: "main",
+        folder: "docs/mechanics",
+        mcpUrl: "http://127.0.0.1:4173/mcp",
+      })
+      start(() => disk)
+    }
+
+    // Initial GET /api/tasks returns no connected agent and no tasks.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [], talk: null, agentConnected: false, eventSubscriberActive: false }),
+    })
+    openWorkbench()
+    await settle()
+
+    // Mobile nav stays at 5 clean tabs (no separate Workbench tab).
+    Object.assign(window, { innerWidth: 390, innerHeight: 844 })
+    window.dispatchEvent(new Event("resize"))
+    expect(shown(".seg button")).toHaveLength(5)
+    Object.assign(window, { innerWidth: 1440, innerHeight: 780 })
+    window.dispatchEvent(new Event("resize"))
+
+    // Write a comment on `run`, then click `Plan` on `ice`.
+    note("run").click()
+    const cardInput = shown(".card textarea")[0] as HTMLTextAreaElement
+    cardInput.value = "Make the skid louder."
+    cardInput.dispatchEvent(new Event("input"))
+    shown(".card .say button").find((b) => b.textContent === "Add")!.click()
+    note("ice").click()
+    button("Plan")!.click()
+
+    // Plan defaults to Draft PR; Build switches to Work directly; Discuss hides delivery mode; Plan switches back to Draft PR.
+    expect(button("Plan")!.getAttribute("aria-pressed")).toBe("true")
+    expect(button("Draft PR")!.getAttribute("aria-pressed")).toBe("true")
+    button("Build")!.click()
+    expect(button("Work directly")!.getAttribute("aria-pressed")).toBe("true")
+    button("Discuss")!.click()
+    expect(button("Draft PR")).toBeUndefined()
+    expect(button("Work directly")).toBeUndefined()
+    button("Plan")!.click()
+    expect(button("Draft PR")!.getAttribute("aria-pressed")).toBe("true")
+    const picker = document.querySelector<HTMLSelectElement>('select[aria-label="Add a mechanic to this task"]')!
+    expect(picker.selectedIndex).toBe(0)
+    expect(picker.options[0]?.getAttribute("value")).toBe("")
+    expect(picker.options[picker.selectedIndex]?.textContent).toBe("+ Add mechanic…")
+    expect($(".panel").textContent).toContain("Unsent comments (1)")
+    // Unrelated comment on `run` is auto-excluded when clicking Plan on `ice`!
+    expect($(".panel").textContent).toContain("0 of 1 checked")
+    const cb = document.querySelector<HTMLInputElement>(".wb-inc input[type='checkbox']")!
+    expect(cb.checked).toBe(false)
+
+    // Opting the comment in via checkbox includes it in the task and shows the count on Send to agent.
+    cb.checked = true
+    cb.dispatchEvent(new Event("change", { bubbles: true }))
+    expect(button("Send to agent (1 comment)")).toBeDefined()
+
+    // Even if agentConnected is true (non-event client), eventSubscriberActive=false still shows honest queued notice!
+    let sentRemarkId = ""
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { intent: string; delivery: string; remarkIds?: string[]; notes: string[]; prompt: string; title: string }
+      expect(payload.intent).toBe("plan")
+      expect(payload.delivery).toBe("draft-pr")
+      expect(payload.notes).toEqual(expect.arrayContaining(["ice", "run"]))
+      expect(payload.remarkIds).toHaveLength(1)
+      sentRemarkId = payload.remarkIds![0]!
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          agentConnected: true,
+          eventSubscriberActive: false,
+          task: {
+            id: "tsk_1",
+            intent: "plan",
+            delivery: "draft-pr",
+            title: payload.title,
+            notes: payload.notes,
+            remarkIds: payload.remarkIds,
+            prompt: payload.prompt,
+            status: "queued",
+            createdAt: "2026-02-11T12:00:00Z",
+            updatedAt: "2026-02-11T12:00:00Z",
+            questions: [],
+            updates: [],
+          },
+        }),
+      }
+    })
+    button("Send to agent")!.click()
+    await settle()
+
+    expect($(".live-msg").textContent).toContain("Task queued — run work_on_next_task")
+    expect($(".live-msg").textContent).not.toContain("sent to live agent")
+    // Comment is tracked in the active task, NOT duplicated as an orphan "Copied manually" / "with an agent" block.
+    expect($(".panel").textContent).not.toContain("Copied manually")
+    expect($(".panel").textContent).toContain("Active task")
+
+    // Cancelling the task returns the linked comment to Unsent comments (re-checked)!
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        agentConnected: true,
+        eventSubscriberActive: false,
+        task: {
+          id: "tsk_1",
+          intent: "plan",
+          delivery: "draft-pr",
+          title: "Plan: Ice, Run and skid",
+          notes: ["ice", "run"],
+          remarkIds: [sentRemarkId],
+          prompt: "Plan.",
+          status: "cancelled",
+          createdAt: "2026-02-11T12:00:00Z",
+          updatedAt: "2026-02-11T12:01:00Z",
+          questions: [],
+          updates: [],
+        },
+      }),
+    })
+    button("Cancel")!.click()
+    await settle()
+    expect($(".panel").textContent).toContain("Unsent comments (1)")
+
+    // Connect an agent fold shows work_on_next_task first and renders no raw backticks.
+    button("Connect an agent")!.click()
+    expect($(".panel").textContent).toContain("work_on_next_task")
+    expect($(".panel").textContent).not.toContain("`")
+  })
+
+  it("answers agent questions, names exact stamped files on Agree button, and resolves comments", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    const storage = memory({
+      [`game-mechanics comments: ${localP.project}`]: JSON.stringify({
+        remarks: [{ id: "rm_done", note: "ice", words: "Add frost.", sent: DAY_ }],
+        begun: {},
+        agreed: {},
+      }),
+    })
+    const openTask = {
+      id: "tsk_2",
+      intent: "plan" as const,
+      delivery: "direct" as const,
+      title: "Plan: Ice",
+      notes: ["ice", "run"],
+      remarkIds: ["rm_done"],
+      prompt: "Plan ice.",
+      status: "waiting_for_human" as const,
+      createdAt: "2026-02-11T12:00:00Z",
+      updatedAt: "2026-02-11T12:01:00Z",
+      agent: "hopper-bot",
+      questions: [{ id: "q_1", note: "ice", question: "Should ice melt?", options: ["Yes", "No"], createdAt: "2026-02-11T12:01:00Z" }],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [openTask], talk: null, agentConnected: true, eventSubscriberActive: true }),
+    })
+
+    history.replaceState(null, "", "#view=comments")
+    document.body.innerHTML =
+      `<div id="app"></div>` +
+      `<script type="application/json" id="data"></script>` +
+      `<script type="application/json" id="live"></script>`
+    $("#data").textContent = JSON.stringify(localP)
+    $("#live").textContent = JSON.stringify({
+      source: "local",
+      branch: "main",
+      folder: "docs/mechanics",
+      mcpUrl: "http://127.0.0.1:4173/mcp",
+    })
+    start(() => storage)
+    await settle()
+
+    expect($("#head").textContent).toContain("1 question waiting")
+    expect($(".panel").textContent).toContain("Should ice melt?")
+    expect(button("Agree")).toBeUndefined()
+
+    // Click option "Yes" -> agent resumes working (still no Agree button while status === "working"!).
+    const workingTask = {
+      ...openTask,
+      status: "working" as const,
+      questions: [{ ...openTask.questions[0]!, answer: "Yes", answeredAt: "2026-02-11T12:02:00Z" }],
+    }
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ task: workingTask, agentConnected: true, eventSubscriberActive: true }),
+    })
+    button("Yes")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain("Answer sent to live agent.")
+    expect(button("Agree")).toBeUndefined()
+    expect(button("Agree & stamp ice")).toBeUndefined()
+
+    // Now simulate a refresh where the task is done reporting changed: ["ice"] only (NOT "run"), plus a direct plan with empty changed.
+    const finishedTask = {
+      ...workingTask,
+      status: "done" as const,
+      summary: "Drafted ice plan.",
+      changed: ["ice"],
+    }
+    const emptyChangedTask = {
+      id: "tsk_3",
+      intent: "plan" as const,
+      delivery: "direct" as const,
+      title: "Plan: Ghost (no files reported)",
+      notes: ["ghost"],
+      prompt: "Plan ghost.",
+      status: "done" as const,
+      summary: "Talked through ghost.",
+      createdAt: "2026-02-11T12:00:00Z",
+      updatedAt: "2026-02-11T12:03:00Z",
+      agent: "hopper-bot",
+      questions: [],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => localP })
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [finishedTask, emptyChangedTask], talk: null, agentConnected: true, eventSubscriberActive: true }),
+    })
+    button("Refresh")!.click()
+    await settle()
+    expect($(".panel").textContent).toContain("Answered earlier (1)")
+    // Button explicitly names only the changed file that will be stamped!
+    expect(button("Agree & stamp ice")).toBeDefined()
+    expect(button("Agree")).toBeDefined()
+
+    // Clicking Agree & stamp ice posts /api/tasks/tsk_2/agree and confirms stamped files.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...finishedTask, agreedAt: DAY_ },
+        stamped: ["ice"],
+        overview: localP,
+        agentConnected: true,
+        eventSubscriberActive: true,
+      }),
+    })
+    button("Agree & stamp ice")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain(`Agreed and stamped agreed: ${DAY_} on ice.`)
+    expect($(".panel").textContent).toContain("Completed tasks (1)")
+
+    // Clicking Agree on a direct plan with no reported changed files explains why no agreed date was written.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...emptyChangedTask, agreedAt: DAY_ },
+        stamped: [],
+        agentConnected: true,
+        eventSubscriberActive: true,
+      }),
+    })
+    button("Agree")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain(`Agreed (${DAY_}). No agreed date was written because no changed mechanic files were reported.`)
+    expect($(".panel").textContent).toContain("Completed tasks (2)")
+
+    // A claimed pending-PR agreement (status: "working", agreementPending: true) offers "Send again" to re-queue pickup.
+    const stuckPrTask = {
+      id: "tsk_4",
+      intent: "plan" as const,
+      delivery: "draft-pr" as const,
+      title: "Plan: Wall climb",
+      notes: ["climb"],
+      prompt: "Plan climb.",
+      status: "working" as const,
+      pr: 42,
+      agent: "dropped-bot",
+      agreedAt: "2026-02-09",
+      agreementPending: true,
+      createdAt: "2026-02-09T12:00:00Z",
+      updatedAt: "2026-02-09T12:05:00Z",
+      questions: [],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => localP })
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [stuckPrTask], talk: null, agentConnected: false, eventSubscriberActive: false }),
+    })
+    button("Refresh")!.click()
+    await settle()
+    expect(button("Send again")).toBeDefined()
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...stuckPrTask, status: "done", agent: undefined },
+        stamped: [],
+        agentConnected: false,
+        eventSubscriberActive: false,
+      }),
+    })
+    button("Send again")!.click()
+    await settle()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/tasks/tsk_4/agree",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ resend: true }),
+      }),
+    )
+    expect($(".live-msg").textContent).toContain("Agreement recorded for PR #42 — run work_on_next_task in your agent to stamp Agreed: 2026-02-09.")
+    expect(button("Send again")).toBeUndefined()
+  })
 })
+
 

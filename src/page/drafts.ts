@@ -38,7 +38,7 @@ import {
   type Remark,
   type Target,
 } from "./talk.ts"
-import { bits, day, listed, some, type Go } from "./words.ts"
+import { bits, day, hasGap, listed, some, type Go } from "./words.ts"
 
 const NO_SPEECH: Speech = { talk: talkFrom(null), kept: true, writing: new Set() }
 const speechOf = (s: Shown) => s.talk ?? NO_SPEECH
@@ -84,20 +84,23 @@ export const cardField = (s: Shown, id: string): Field => {
 }
 
 // ── The bubbles ─────────────────────────────────────────────────────────────────────────────────────────────────────
-/** The owner's comments that no draft has answered yet. */
-export function waiting(s: Shown, fates: Map<string, Fate> = fatesOf(s.P, speechOf(s).talk.remarks)): { unsent: Remark[]; away: Remark[] } {
+/** The owner's comments that no draft or finished task has resolved yet. */
+export function waiting(
+  s: Shown,
+  fates: Map<string, Fate> = fatesOf(s.P, speechOf(s).talk.remarks, s.live?.tasks),
+): { unsent: Remark[]; away: Remark[]; inTask: Remark[] } {
   const { talk } = speechOf(s)
-  const those = (k: string) => talk.remarks.filter((r) => fates.get(r.id)!.k === k)
-  return { unsent: those("unsent"), away: those("away") }
+  const those = (k: Fate["k"]) => talk.remarks.filter((r) => fates.get(r.id)!.k === k)
+  return { unsent: those("unsent"), away: those("away"), inTask: those("task") }
 }
 /** How many comments there are on a note, for the small number on it. */
 export function countsOf(s: Shown, fates?: Map<string, Fate>): Map<string, number> {
   const out = new Map<string, number>()
   const add = (id?: string) => id !== undefined && out.set(id, (out.get(id) ?? 0) + 1)
   const c = changeOf(s.P, s.pair)
-  const { unsent, away } = waiting(s, fates)
+  const { unsent, away, inTask } = waiting(s, fates)
   if (s.after) for (const a of c?.answers?.comments ?? []) add(a.note)
-  for (const r of [...unsent, ...away]) if (!c?.answers || (r.draft && r.pull === c.number)) add(r.note)
+  for (const r of [...unsent, ...away, ...inTask]) if (!c?.answers || (r.draft && r.pull === c.number)) add(r.note)
   return out
 }
 
@@ -190,13 +193,21 @@ function begunOn(s: Shown, which: (b: Begun, key: string) => boolean): Group | f
 /** The drafts that wait for the owner. One that is agreed to waits for its agent. */
 export const draftsToRead = (P: Overview) => P.changes.filter((c) => c.answers && c.answers.agreed === undefined)
 
-// ── The list of comments ────────────────────────────────────────────────────────────────────────────────────────────
+/** Whether a workbench task stays in the active list (running, waiting for an answer, finished & not yet agreed, or awaiting PR agreement stamp). */
+export const isActiveWorkTask = (t: { status: string; agreedAt?: string; agreementPending?: boolean }) =>
+  t.status === "queued" || t.status === "working" || t.status === "waiting_for_human" || (t.status === "done" && !t.agreedAt) || !!t.agreementPending
+
+// ── The list of comments (and unified tasks in live workbench mode) ─────────────────────────────────────────────────
 function talkPanel(s: Shown, today: string): Panel {
-  const { P } = s
+  const { P, live } = s
   const { talk, kept, copied, restored } = speechOf(s)
-  const fates = fatesOf(P, talk.remarks)
+  const isWorkbench = !!live?.mcpUrl
+  const fates = fatesOf(P, talk.remarks, live?.tasks)
   const { unsent, away } = waiting(s, fates)
-  const done = talk.remarks.filter((r) => fates.get(r.id)!.k === "done")
+  const done = talk.remarks.filter((r) => {
+    const k = fates.get(r.id)!.k
+    return k === "done" || k === "taskDone"
+  })
   const drafts = P.changes.filter((c) => c.answers)
   const toRead = draftsToRead(P)
   const agreedTo = drafts.filter((c) => !toRead.includes(c))
@@ -213,6 +224,139 @@ function talkPanel(s: Shown, today: string): Panel {
   const lost = begunOn(s, (b, key) => key !== "none")
   const onDraft = (r: Remark) => (r.draft ? `On the draft #${r.pull}` : undefined)
   const own = (r: Remark): Group => ({ id: r.id, ...headed(s, r), said: [saidBy(s, r, onDraft(r))] })
+  const hasBackup = talk.remarks.length > 0 || Object.keys(talk.agreed).length > 0
+  const backupJson = backupOf(P, talk)
+  const backupCopied = copied?.what === "backup"
+  const doneLead = (r: Remark) => {
+    const f = fates.get(r.id)
+    if (f && f.k === "taskDone") return `${nameOfRemark(P, r)}, ${f.pr !== undefined ? `in #${f.pr}` : `in ${f.title}`}`
+    return `${nameOfRemark(P, r)}, in #${r.answered}`
+  }
+
+  const backupGroup: Group = {
+    title: "Back up or restore comments",
+    fold: "backup",
+    look: "under",
+    text: [x("Includes your comments and agreements, not unfinished text in open fields.")],
+    ...(hasBackup
+      ? {
+          acts: [
+            {
+              words: backupCopied ? (copied.ok ? "Copied" : "Couldn’t copy — select below") : "Copy backup",
+              deed: { do: "copyBackup" as const },
+            },
+          ],
+          task: backupJson,
+        }
+      : {}),
+    field: {
+      key: "restore",
+      to: {},
+      words: speechOf(s).restoreWords ?? "",
+      label: "Paste a backup to restore",
+      button: "Restore",
+    },
+    ...(restored !== undefined ? { end: restored } : {}),
+  }
+
+  const doneGroup: Group | false = done.length > 0 && {
+    title: `Answered earlier (${done.length})`,
+    fold: "done",
+    look: "under",
+    text: [
+      x(
+        isWorkbench
+          ? "Resolved by a finished task or closed pull request."
+          : P.changesMissing !== undefined
+            ? "Their pull requests aren’t among those shown here."
+            : "Their pull requests are no longer open.",
+      ),
+    ],
+    ...(done.length > 1 ? { acts: [{ words: "Clear all", deed: { do: "clear" as const, ids: done.map((r) => r.id) } }] } : {}),
+    said: done.map((r) => ({
+      lead: doneLead(r),
+      words: r.words,
+      acts: [{ words: "Remove", deed: { do: "remove" as const, id: r.id } }],
+    })),
+  }
+
+  if (isWorkbench) {
+    const tasks = live.tasks
+    const activeTasks = tasks.filter(isActiveWorkTask)
+    const doneTasks = tasks.filter((t) => !isActiveWorkTask(t))
+    const openQs = activeTasks.reduce((n, t) => n + t.questions.filter((q) => !q.answer).length, 0)
+    const running = activeTasks.filter((t) => t.status !== "done").length
+    const ready = activeTasks.filter((t) => t.status === "done").length
+    const excluded = new Set(live.composer.excludedRemarks)
+    const includedCount = unsent.filter((r) => !excluded.has(r.id)).length
+    const ownSelectable = (r: Remark): Group => ({
+      id: r.id,
+      ...headed(s, r),
+      said: [{ ...saidBy(s, r, onDraft(r)), include: !excluded.has(r.id) }],
+    })
+    const wbTitle =
+      openQs > 0
+        ? `${some(openQs, "question", "questions")} waiting`
+        : running > 0
+          ? some(running, "active task", "active tasks")
+          : unsent.length > 0
+            ? `${inComments(unsent.length)}, not sent`
+            : ready > 0
+              ? `${some(ready, "finished task", "finished tasks")} to review`
+              : "Comments & tasks"
+    const wbMeta = live.eventSubscriberActive
+      ? "Live agent subscribed via MCP Events. Send tasks and answers straight from here."
+      : live.agentConnected
+        ? "MCP agent connected. Queue tasks here, then run work_on_next_task in your agent."
+        : "No agent connected yet. Queue work here, then run work_on_next_task in your MCP agent."
+    return {
+      title: wbTitle,
+      meta: wbMeta,
+      groups: groups(
+        toRead.length > 0 && {
+          title: toRead.length === 1 ? "A draft to read" : `${toRead.length} drafts to read`,
+          rows: toRead.map(draftRow),
+        },
+        agreedTo.length > 0 && { title: agreedTo.length === 1 ? "An agreed draft" : "Agreed drafts", rows: agreedTo.map(draftRow) },
+        activeTasks.length > 0 && { id: "wb-active-tasks", title: activeTasks.length === 1 ? "Active task" : `Active tasks (${activeTasks.length})` },
+        unsent.length > 0 && {
+          title: `Unsent comments (${unsent.length})`,
+          text: [
+            x(
+              includedCount === unsent.length
+                ? "Checked comments are bundled into the task below when you send or copy."
+                : `${includedCount} of ${unsent.length} checked for the task below. Toggle any comment to include or leave it out.`,
+            ),
+          ],
+        },
+        ...unsent.map(ownSelectable),
+        { id: "wb-composer", title: "Send to an agent", look: "ruled" },
+        lost,
+        away.length > 0 && {
+          title: "Copied manually to an agent",
+          text: [x("Copied outside the task queue. Take back to bundle into a task instead.")],
+          acts: sentAlready(s, away),
+        },
+        ...refusedAgain(s, away, today),
+        ...away.map(own),
+        doneTasks.length > 0 && {
+          id: "wb-done-tasks",
+          title: `Completed tasks (${doneTasks.length})`,
+          fold: "tasksDone",
+          look: "under",
+        },
+        doneGroup,
+        {
+          id: "wb-connect",
+          title: "Connect an agent",
+          fold: "connect",
+          look: "under",
+        },
+        backupGroup,
+      ),
+    }
+  }
+
   const title =
     unsent.length > 0
       ? `${inComments(unsent.length)}, not sent`
@@ -227,9 +371,6 @@ function talkPanel(s: Shown, today: string): Panel {
       : away.length === 0
         ? "Say what you want in your own words. An agent works out which notes and links it changes, and sends a draft back."
         : undefined
-  const hasBackup = talk.remarks.length > 0 || Object.keys(talk.agreed).length > 0
-  const backupJson = backupOf(P, talk)
-  const backupCopied = copied?.what === "backup"
   return {
     title,
     ...(meta !== undefined ? { meta } : {}),
@@ -272,49 +413,8 @@ function talkPanel(s: Shown, today: string): Panel {
         field: fieldOf(s, {}, "What should the game have?"),
         ...(kept ? { end: "Your comments are kept in this browser only, and not in the project." } : {}),
       },
-      done.length > 0 && {
-        title: `Answered earlier (${done.length})`,
-        fold: "done",
-        look: "under",
-        text: [
-          x(
-            P.changesMissing !== undefined
-              ? "Their pull requests aren’t among those shown here."
-              : "Their pull requests are no longer open.",
-          ),
-        ],
-        ...(done.length > 1 ? { acts: [{ words: "Clear all", deed: { do: "clear" as const, ids: done.map((r) => r.id) } }] } : {}),
-        said: done.map((r) => ({
-          lead: `${nameOfRemark(P, r)}, in #${r.answered}`,
-          words: r.words,
-          acts: [{ words: "Remove", deed: { do: "remove" as const, id: r.id } }],
-        })),
-      },
-      {
-        title: "Back up or restore comments",
-        fold: "backup",
-        look: "under",
-        text: [x("Includes your comments and agreements, not unfinished text in open fields.")],
-        ...(hasBackup
-          ? {
-              acts: [
-                {
-                  words: backupCopied ? (copied.ok ? "Copied" : "Couldn’t copy — select below") : "Copy backup",
-                  deed: { do: "copyBackup" as const },
-                },
-              ],
-              task: backupJson,
-            }
-          : {}),
-        field: {
-          key: "restore",
-          to: {},
-          words: speechOf(s).restoreWords ?? "",
-          label: "Paste a backup to restore",
-          button: "Restore",
-        },
-        ...(restored !== undefined ? { end: restored } : {}),
-      },
+      doneGroup,
+      backupGroup,
     ),
   }
 }
@@ -323,7 +423,7 @@ function talkPanel(s: Shown, today: string): Panel {
 /** How many questions still wait for the owner to say something. */
 const asksIn = (s: Shown, c: Change, fates?: Map<string, Fate>) => {
   const { remarks } = speechOf(s).talk
-  const all = fates ?? fatesOf(s.P, remarks)
+  const all = fates ?? fatesOf(s.P, remarks, s.live?.tasks)
   return c.answers!.comments.filter((a) => isAsked(c, a, remarks) && !waitingOn(s.P, remarks, c, a, "ask", all)).length
 }
 /** What the agent asks, and what the owner has answered. */
@@ -455,7 +555,7 @@ function deciding(s: Shown, c: Change, today: string, fates: Map<string, Fate>):
 function draftPanel(s: Shown, c: Change, today: string): Panel {
   const { P } = s
   const { talk } = speechOf(s)
-  const fates = fatesOf(P, talk.remarks)
+  const fates = fatesOf(P, talk.remarks, s.live?.tasks)
   const { agreed, comments, text } = c.answers!
   const mine = answeredBy(c, talk.remarks)
   const isAllMine = comments.length > 0 && mine.size === comments.length
@@ -533,14 +633,16 @@ function draftPanel(s: Shown, c: Change, today: string): Panel {
 function cardPanel(s: Shown, id: string): Panel {
   const { P, g } = s
   const { talk } = speechOf(s)
-  const fates = fatesOf(P, talk.remarks)
+  const fates = fatesOf(P, talk.remarks, s.live?.tasks)
   const p = panelOf(s, { k: "mech", id })
   if (!g.M[id] || g.M[id].gone) return p
+  const m = g.M[id]!
   const c = changeOf(P, s.pair)
-  const { unsent, away } = waiting(s, fates)
+  const { unsent, away, inTask } = waiting(s, fates)
   const isHere = (r: Remark) => r.note === id && (!c?.answers || (!!r.draft && r.pull === c.number))
   const about = (r: Remark) => (r.draft && !c?.answers ? `On the draft #${r.pull}` : undefined)
-  const [mine, sent] = [unsent.filter(isHere), away.filter(isHere)]
+  const [mine, sent, queued] = [unsent.filter(isHere), away.filter(isHere), inTask.filter(isHere)]
+  const activeHere = (s.live?.tasks ?? []).filter((t) => isActiveWorkTask(t) && t.notes.includes(id))
   const own = groups(
     mine.length > 0 && {
       look: "own",
@@ -553,25 +655,46 @@ function cardPanel(s: Shown, id: string): Panel {
       title: `Your ${sent.length === 1 ? "comment" : "comments"}, with ${c?.answers ? "the" : "an"} agent`,
       said: sent.map((r) => saidBy(s, r, about(r))),
     },
+    queued.length > 0 && {
+      look: "own",
+      title: `Your ${queued.length === 1 ? "comment" : "comments"}, in an active task`,
+      said: queued.map((r) => saidBy(s, r, about(r))),
+      more: { words: "Open Comments & tasks", go: { talk: true } },
+    },
+    activeHere.length > 0 && {
+      look: "own",
+      title: activeHere.length === 1 ? "Active task" : `Active tasks (${activeHere.length})`,
+      rows: activeHere.map((t) => ({
+        name: t.title,
+        note: t.status === "waiting_for_human" ? "Waiting for your answer" : t.status === "working" ? `Working${t.agent ? ` (${t.agent})` : ""}` : t.status === "done" ? "Finished — ready to review" : "Queued",
+        go: { talk: true },
+      })),
+    },
   )
-  const localEdit: Group | false = canEditLocal(s)
-    ? {
-        look: "own",
-        acts: [
-          g.M[id]!.agreed !== undefined
-            ? { words: "Clear agreed", deed: { do: "setAgreed", id, date: null } }
-            : { words: "Mark agreed today", deed: { do: "setAgreed", id, date: "today" } },
-        ],
-      }
-    : false
-  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own, ...(localEdit ? [localEdit] : [])] }
+  const cardActs: Act[] = []
+  if (s.live?.mcpUrl && !(c?.answers && !s.after)) {
+    if (m.state === "idea" || m.state === "planned") cardActs.push({ words: "Plan", deed: { do: "startTask", intent: "plan", note: id } })
+    if (m.state === "planned" || m.state === "building" || m.state === "off")
+      cardActs.push({ words: "Build", deed: { do: "startTask", intent: "build", note: id } })
+    if (m.state === "live" && hasGap(m)) cardActs.push({ words: "Fix gaps", deed: { do: "startTask", intent: "build", note: id } })
+    cardActs.push({ words: "+ Add to task", deed: { do: "addTaskNote", note: id } })
+  }
+  if (canEditLocal(s)) {
+    cardActs.push(
+      m.agreed !== undefined
+        ? { words: "Clear agreed", deed: { do: "setAgreed", id, date: null } }
+        : { words: "Mark agreed today", deed: { do: "setAgreed", id, date: "today" } },
+    )
+  }
+  const liveCardGroup: Group | false = cardActs.length > 0 ? { look: "own", acts: cardActs } : false
+  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own, ...(liveCardGroup ? [liveCardGroup] : [])] }
 
   const byMe = answeredBy(c, talk.remarks)
   const all = c.answers.comments.map((a, i) => ({ a, whose: byMe.has(i) ? "You wrote" : "The comment" }))
   // On the note itself, or on no note at all: its words belong here. Else only which note they are on.
   const direct = all.filter(({ a }) => a.note === id || (a.note === undefined && a.changed.includes(id)))
   const because = all.filter(({ a }) => a.note !== undefined && a.note !== id && a.changed.includes(id) && g.M[a.note])
-  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own, ...(localEdit ? [localEdit] : [])] }
+  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own, ...(liveCardGroup ? [liveCardGroup] : [])] }
   const answer = ({ a }: (typeof all)[number]): Group[] =>
     groups(
       a.text.length + a.points.length > 0 && {
