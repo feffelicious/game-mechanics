@@ -295,16 +295,20 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const near = about.find((el) => el.isConnected)?.querySelector<HTMLElement>("button, textarea, h3[tabindex]")
     ;(near ?? one(".card .say textarea") ?? one("#head"))?.focus({ preventScroll: true })
   }
+  /** What there is to do once a draft is read, which stands under it. */
+  const nextStep = () => one("[data-g=next]")
   /** The list became the next step: from its top, or where that step is when it stands under what was read. */
   function anew() {
-    const top = one("[data-next]")?.getBoundingClientRect().top
+    const top = nextStep()?.getBoundingClientRect().top
     draw()
-    const next = one("[data-next]")
+    const next = nextStep()
     if (next && top !== undefined) {
       hold(next, top)
       const at = next.querySelector<HTMLElement>("h3[tabindex]") ?? next.querySelector<HTMLElement>("button")
       at?.focus({ preventScroll: true })
-      return next.scrollIntoView({ block: "nearest" })
+      // All of it, and its heading at least when it is taller than the window.
+      for (const el of [next, at]) el?.scrollIntoView({ block: "nearest" })
+      return
     }
     if (phone()) scrollTo(0, 0)
     for (const el of app.querySelectorAll(".panel")) el.scrollTop = 0
@@ -346,9 +350,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const text = one(".task")
     if (!text) return
     // What is said over the text, that the browser refused, is to be seen too.
-    const next = one("[data-next]")
-    text.focus({ preventScroll: !!next })
-    next?.scrollIntoView({ block: "start" })
+    const said = isAgain ? text.closest(".g") : nextStep()
+    text.focus({ preventScroll: !!said })
+    said?.scrollIntoView({ block: "start" })
     getSelection()?.selectAllChildren(text)
   }
   function copy(what: Parcel) {
@@ -1351,10 +1355,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       {
         key: g.id ?? (g.field ? `of ${g.field.key}` : undefined),
         "data-g": g.id,
-        "data-next": g.next ? "" : undefined,
         class: ["g", g.look && `g-${g.look}`, g.fold && "g-fold"].filter(Boolean).join(" "),
       },
-      !!g.title && !g.fold && h("h3", { tabindex: (g.id !== undefined || g.next) && !g.go ? "-1" : undefined }, heading),
+      !!g.title && !g.fold && h("h3", { tabindex: g.id !== undefined && !g.go ? "-1" : undefined }, heading),
       !!g.fold &&
         h(
           "h3",

@@ -75,8 +75,6 @@ export type Group = {
   look?: "bad" | "first" | "hit" | "edited" | "own" | "ruled" | "under"
   /** Tells it from the others while they come and go around it. */
   id?: string
-  /** What there is to do once the rest is read. What is done about it is shown here too. */
-  next?: true
   /** Where the heading leads. */
   go?: Go
   /** What it is, for who puts more between the groups: what the mechanic's file says, or what the comparison did to it. */
