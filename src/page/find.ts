@@ -1,6 +1,6 @@
 /** Finding a mechanic by its name or by what it does. Pure, no page. */
 import type { Mech, Overview } from "../overview/types.ts"
-import type { Layout } from "./map.ts"
+import { areaName, type Layout } from "./map.ts"
 import { begins, hasGap, plain, type Lit } from "./words.ts"
 
 /** Everything a mechanic's file says, without its marks. */
@@ -24,7 +24,7 @@ export function search(P: Overview, g: Layout, q: string): Hits {
     const m = g.M[id]!
     if (begins(m.name, stem)) return 10
     if (begins(saidOf(m).join(" "), stem)) return 3
-    return begins([id, ...m.plans, P.areas[m.area] ?? ""].join(" ").replace(/[-_/]/g, " "), stem) ? 1 : 0
+    return begins([id, ...m.plans, areaName(P, m.area)].join(" ").replace(/[-_/]/g, " "), stem) ? 1 : 0
   }
   const all = g.ids.map((id) => ({ id, each: stems.map((s) => worth(id, s)) }))
   // A word that few mechanics have says more than one that most of them have.

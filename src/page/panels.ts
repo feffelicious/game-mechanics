@@ -1,10 +1,12 @@
-/** What the panel beside the map says, as data: each page is a heading and groups of words, points and rows. No page. */
-import type { Change, Compared, Overview, Step } from "../overview/types.ts"
+/** What the lists beside the wall and the card of a note say, as data: a heading and groups of words, points and rows. No page. */
+import type { Change, Compared, Mech, Overview, Step } from "../overview/types.ts"
+import { excerpt, paired, reworded, type Piece } from "./diff.ts"
 import { inState, saidOf, search } from "./find.ts"
-import { reach, side, type Layout, type Tile } from "./map.ts"
+import { areaName, paintOf, side, type Layout, type Tile } from "./map.ts"
 import {
   begins,
   bits,
+  BRIEF,
   capital,
   day,
   dayAndYear,
@@ -17,6 +19,7 @@ import {
   missing,
   outside,
   percent,
+  plain,
   planName,
   plural,
   share,
@@ -29,13 +32,15 @@ import {
 
 /** The two versions compared: an open change, everything since the last look, or one thing that went in. */
 export type Pair = { change: number } | { since: true } | { step: string }
-export type View = { k: "next" | "changes" | "results" | "cmp" | "check" | "wrong" } | { k: "mech"; id: string }
+export type View = { k: "wall" | "next" | "changes" | "results" | "cmp" | "check" | "wrong" } | { k: "mech"; id: string }
 
 export type Row = {
   name: string
   note?: string
   /** A smaller line under the note. */
   sub?: string
+  /** What was rewritten, under the row. */
+  quote?: Bit[][]
   num?: string
   swatch?: string
   /** Marked "!": its code changed and its description didn't. */
@@ -49,9 +54,11 @@ export type Group = {
   title?: string
   swatch?: string
   flag?: string
-  /** Stands beside its neighbour where there is room. */
-  half?: boolean
-  look?: "bad" | "first" | "hit"
+  look?: "bad" | "first" | "hit" | "edited"
+  /** The heading went, or came. */
+  is?: "del" | "ins"
+  /** Shown only when its heading is pressed. */
+  fold?: "changes" | "more"
   text?: Bit[][]
   points?: Bit[][]
   rows?: Row[]
@@ -70,6 +77,8 @@ export type Shown = {
   after: boolean
   /** Whether a long list is shown whole. */
   all: boolean
+  /** Whether a rewritten text is shown without what was taken out. */
+  clean?: boolean
   q: string
   lit?: Lit
 }
@@ -82,12 +91,18 @@ export const comparedOf = (P: Overview, pair?: Pair): Compared | undefined =>
   (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
 
 const LONG = 8
+/** From this many per cent of a change, a mechanic is a large part of it (the same as in overview/compare.ts). */
+export const MUCH_ = 10
+/** A mechanic's own part of the changed lines, in whole per cent. */
+export const shareOf = (D: Compared, id: string) => (D.size[id] ? share(D.size[id].share, D.lines) : undefined)
 const x = (words: string): Bit[] => [{ x: words }]
 const stateName = (m: Tile) => LITS[m.state][0]
-export const swatchOf = (m: Tile) => (m.gone ? "s-none" : `s-${m.state}${hasGap(m) ? " gap" : ""}`)
-const line = (g: Layout, id: string, note?: string, num?: string): Row => ({
+/** A mechanic's look: its state as a pattern, and a corner for known gaps. */
+export const lookOf = (m: Tile) => (m.gone ? "s-none" : `s-${m.state}${hasGap(m) ? " gap" : ""}`)
+const swatchOf = (P: Overview, m: Tile) => (m.gone ? "s-none" : `${paintOf(P, m.area)} ${lookOf(m)}`)
+const line = (P: Overview, g: Layout, id: string, note?: string, num?: string): Row => ({
   name: g.M[id]!.name,
-  swatch: swatchOf(g.M[id]!),
+  swatch: swatchOf(P, g.M[id]!),
   go: { mech: id },
   ...(note ? { note } : {}),
   ...(num ? { num } : {}),
@@ -104,7 +119,7 @@ function nextPanel({ P, g }: Shown): Panel {
     if (!m) return { name: r.title ?? r.id ?? "", note: r.note, num }
     const waits = waitsFor(r.id!)
     const agreed = m.agreed !== undefined ? `Agreed ${day(m.agreed)}.` : ""
-    return line(g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num)
+    return line(P, g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num)
   })
   return {
     title: "What comes next",
@@ -160,7 +175,7 @@ function resultsPanel(s: Shown): Panel {
     return {
       title: `${LITS[lit][0]}: ${ids.length || "none"}`,
       meta: LITS[lit][1],
-      groups: [ids.length > 0 ? { rows: ids.map((id) => line(g, id, note(id))) } : { text: [x("Nothing is in this state now.")] }],
+      groups: [ids.length > 0 ? { rows: ids.map((id) => line(P, g, id, note(id))) } : { text: [x("Nothing is in this state now.")] }],
     }
   }
   const { ids, stems, loose } = search(P, g, q)
@@ -175,7 +190,7 @@ function resultsPanel(s: Shown): Panel {
             x(
               "It may still be in the game, planned or dropped under another name. Only the mechanics’ names and descriptions are searched.",
             ),
-            x("Try another word for it, or look on the map: nothing is dimmed there."),
+            x("Try another word for it, or look on the wall: nothing is greyed there."),
           ],
         },
       ],
@@ -193,71 +208,202 @@ function resultsPanel(s: Shown): Panel {
           .filter((t) => stems.some((stem) => begins(t, stem)))
         return {
           look: "hit",
-          rows: [line(g, id, `${stateName(m)}, in ${P.areas[m.area]}`)],
+          rows: [line(P, g, id, `${stateName(m)}, in ${areaName(P, m.area)}`)],
           ...(said.length > 0 ? { quote: bits(P, said.slice(0, 2).join(" "), stems) } : {}),
         }
       }),
-      ids.length > top.length && more(ids.length - top.length, "more, lit on the map."),
+      ids.length > top.length && more(ids.length - top.length, "more, in colour on the wall."),
     ),
   }
 }
 
-/** What the comparison says happened to one mechanic, as the first group of its own page. */
-function happened({ P, g, pair }: Shown, D: Compared, id: string): Group | undefined {
+// ── What changed in a mechanic's file ───────────────────────────────────────────────────────────────────────────────
+/** Two versions of one part of a file. `was` and `is` are missing where that side doesn't have it. */
+type Part = { title?: string; text: Piece[][]; points: Piece[][]; edited: boolean; is?: "del" | "ins" }
+type Rewrite = { parts: Part[]; came: string[]; went: string[]; edited: boolean }
+
+/** A text that says the same keeps its links and its bold words; only one that was rewritten is shown word by word. */
+const laid = (old: string[], now: string[]): { pieces: Piece[][]; edited: boolean } => {
+  // How much space stands between two words never shows on a page.
+  const words = (s: string) => plain(s).replace(/\s+/g, " ").trim()
+  const pairs = paired(old.map(words), now.map(words))
+  let k = 0
+  const pieces = pairs.map(([a, b]): Piece[] => {
+    const raw = b === null ? undefined : now[k++]
+    return a === null ? [{ ins: b! }] : b === null ? [{ del: a }] : a === b ? [{ x: raw! }] : reworded(a, b)
+  })
+  return { pieces, edited: pairs.some(([a, b]) => a !== b) }
+}
+const rewrites = new WeakMap<Compared, Map<string, Rewrite | undefined>>()
+
+/** What a comparison did to one mechanic's file, when both sides have it. Worked out once: the page is drawn often. */
+export function rewriteOf(P: Overview, D: Compared, id: string): Rewrite | undefined {
+  const known = rewrites.get(D) ?? new Map<string, Rewrite | undefined>()
+  rewrites.set(D, known)
+  if (!known.has(id)) {
+    const was = id in D.before ? D.before[id] : P.mechanics[id]
+    const is = id in D.after ? D.after[id] : P.mechanics[id]
+    known.set(id, D.told && was && is ? rewrite(was, is) : undefined)
+  }
+  return known.get(id)
+}
+function rewrite(was: Mech, is: Mech): Rewrite {
+  const part = (a: { text: string[]; points: string[] }, b: { text: string[]; points: string[] }, title?: string): Part => {
+    const [text, points] = [laid(a.text, b.text), laid(a.points, b.points)]
+    return { ...(title !== undefined ? { title } : {}), text: text.pieces, points: points.pieces, edited: text.edited || points.edited }
+  }
+  const none = { text: [], points: [] }
+  const parts = [part(was, is)]
+  // Sections go together by their titles. One that went stands before the one that followed it.
+  const left = [...was.sections]
+  const gone = (n: number) => left.splice(0, n).forEach((s) => parts.push({ ...part(s, none, s.title), edited: true, is: "del" }))
+  is.sections.forEach((s, k) => {
+    const at = left.findIndex((o) => o.title === s.title)
+    if (at < 0) return void parts.push({ ...part(none, s, s.title), edited: true, is: "ins" })
+    // What stands before it in the old file and comes later in the new one isn't gone, only moved.
+    const before = left.slice(0, at)
+    const later = is.sections.slice(k + 1).map((o) => o.title)
+    const same = left[at]!
+    const moved = before.filter((o) => later.includes(o.title))
+    left.splice(0, at + 1, ...before.filter((o) => !moved.includes(o)))
+    gone(before.length - moved.length)
+    left.unshift(...moved)
+    parts.push(part(same, s, s.title))
+  })
+  gone(left.length)
+  const came = is.needs.filter((n) => !was.needs.includes(n))
+  const went = was.needs.filter((n) => !is.needs.includes(n))
+  return { parts, came, went, edited: parts.some((p) => p.edited) }
+}
+/** The space before a word that went or came is left bare: only the words are struck through or underlined. */
+const signed = (words: string, is: "del" | "ins"): Bit[] => {
+  if (words.trim() === "") return [{ x: words, is }]
+  const gap = /^\s*/.exec(words)![0]
+  return [...(gap ? x(gap) : []), { x: words.slice(gap.length), is }]
+}
+const asBits = (P: Overview, pieces: Piece[]): Bit[] =>
+  pieces.flatMap((p, k): Bit[] => {
+    if ("del" in p) return signed(p.del, "del")
+    if ("x" in p) return pieces.length === 1 ? bits(P, p.x) : x(p.x)
+    const was = pieces[k - 1]
+    return [...(was && "del" in was && !/^\s/.test(p.ins) ? x(" ") : []), ...signed(p.ins, "ins")]
+  })
+const nameIn = (P: Overview, D: Compared, id: string) => (D.after[id] ?? D.before[id] ?? P.mechanics[id])?.name ?? id
+
+/** What can be edited in a file besides its text and its sections (overview/compare.ts). */
+const OTHERWISE = ["name", "what it needs", "the day it was agreed"]
+/** What was rewritten in one file, in short, for the list of what a change does. */
+function rewrittenIn(P: Overview, D: Compared, id: string): Bit[][] {
+  const r = rewriteOf(P, D, id)
+  if (!r) return []
+  const out = r.parts.flatMap((part) =>
+    [...part.text, ...part.points]
+      .filter((pieces) => pieces.some((p) => !("x" in p)))
+      .map((pieces, k): Bit[] => [...(k === 0 && part.title !== undefined ? x(`${part.title}: `) : []), ...asBits(P, excerpt(pieces))]),
+  )
+  const need = (ids: string[], is: "del" | "ins") => ids.flatMap((n): Bit[] => [...x(" "), { x: nameIn(P, D, n), is }])
+  if (r.came.length + r.went.length > 0) out.push([...x("Needs:"), ...need(r.went, "del"), ...need(r.came, "ins")])
+  const s = D.stated.find((t) => t.id === id)
+  return out.length === 0 && s?.edited?.some((e) => !OTHERWISE.includes(e)) ? [x("Only its links or formatting.")] : out
+}
+
+// ── A note picked up ────────────────────────────────────────────────────────────────────────────────────────────────
+/** What the comparison says happened to one mechanic, as the first group of its card. */
+function happened({ P, g, pair, clean }: Shown, D: Compared, id: string): Group {
   const mark = D.mark[id]
-  if (mark === undefined && !D.plans.includes(id)) return undefined
   const c = changeOf(P, pair)
   const s = D.stated.find((t) => t.id === id)
+  const r = rewriteOf(P, D, id)
   const text: string[] = []
   if (s?.how === "added") text.push(c ? "The author adds this mechanic." : "This mechanic was added.")
   if (s?.how === "state") text.push(`${c ? "The author moves it" : "It went"} from ${LITS[s.was!][0]} to ${stateName(g.M[id]!)}.`)
-  if (s?.edited?.includes("text"))
-    text.push(`${c ? "The author rewrote the description." : "The description was rewritten."} Before: “${s.before!.join(" ")}”`)
-  const others = s?.edited?.filter((e) => e !== "text") ?? []
+  if (s?.edited?.includes("text")) text.push(c ? "The author rewrote the description." : "The description was rewritten.")
+  const was = id in D.before ? D.before[id] : P.mechanics[id]
+  if (s?.edited?.includes("name") && was) text.push(`It was called “${was.name}”.`)
+  const others = s?.edited?.filter((e) => !["text", "name", "what it needs"].includes(e)) ?? []
   if (others.length > 0) text.push(`${c ? "The author edited" : "Edited"}: ${listed(others)}.`)
+  if (r && r.came.length > 0) text.push(`It now also needs ${listed(r.came.map((n) => nameIn(P, D, n)))}.`)
+  if (r && r.went.length > 0) text.push(`It no longer needs ${listed(r.went.map((n) => nameIn(P, D, n)))}.`)
   if (D.plans.includes(id)) text.push(`${c ? "The author edited its plan" : "Its plan was edited"}. That changes nothing in the game yet.`)
   if (D.appeared.includes(id)) text.push("It is new. None of its code existed before.")
   else if (D.flipped[id]) text.push(`Its switch was turned ${D.flipped[id]}.`)
   const size = D.size[id]
-  if (size && !D.appeared.includes(id) && s?.how !== "added")
+  if (size && !D.appeared.includes(id))
     text.push(
-      `Its code changed: ${inWords(size)}. Its own share is ${percent(share(size.share, D.lines))} of ${c ? "the change" : "all changed lines"}.`,
+      `Its code${s?.how === "added" ? "" : " changed"}: ${inWords(size)}. Its own share is ${percent(shareOf(D, id)!)} of ${c ? "the change" : "all changed lines"}.`,
     )
   if (mark === "may") text.push(`Not changed itself. It relies on ${listed(reliesOn(D, g.M, id))}, so it might be affected.`)
+  if (text.length === 0) text.push(c ? "Not touched." : "Nothing about it changed.")
   const steps = pair && "since" in pair ? P.steps.filter((t) => t.compared.size[id] || t.compared.stated.some((q) => q.id === id)) : []
   return {
     title: spanOf(P, pair!),
     look: "first",
-    ...(mark ? { swatch: mark } : {}),
     ...(D.still.includes(id) ? { flag: "Its description didn’t change, so check that it is still true." } : {}),
     text: text.map((t) => bits(P, t)),
     rows: steps.slice(0, 6).map((s) => stepRow(P, s)),
     ...more(steps.length - 6, steps.length === 7 ? "earlier change" : "earlier changes"),
+    ...(r?.edited ? { more: { words: clean ? "Show what changed in the text" : "Show only the new text", go: { clean: !clean } } } : {}),
   }
 }
 const reliesOn = (D: Compared, M: Record<string, { name: string; needs: string[] }>, id: string) =>
   M[id]!.needs.filter((n) => D.mark[n] && D.mark[n] !== "may" && M[n]).map((n) => M[n]!.name)
 
+/** What a comparison did to a mechanic, as the label on its note: in few words, or `full` for who can't see the rest. */
+export function tagOf({ P, g, pair, after }: Shown, id: string, full = false): string {
+  const D = comparedOf(P, pair)
+  const m = g.M[id]!
+  if (m.gone) return m.gone === "out" ? "Removed" : "Not there yet"
+  if (!D || !after) return ""
+  const s = D.stated.find((t) => t.id === id)
+  if (s?.how === "added") return "Added"
+  if (s?.how === "state") return full ? `${LITS[s.was!][0]} → ${stateName(m)}` : `${BRIEF[s.was!]} → ${BRIEF[m.state]}`
+  if (s)
+    return s.edited!.includes("text") ? (full ? "Description rewritten" : "Rewritten") : full ? `Edited: ${listed(s.edited!)}` : "Edited"
+  if (D.appeared.includes(id)) return "New"
+  if (D.flipped[id]) return `Switched ${D.flipped[id]}`
+  return D.plans.includes(id) ? "Plan edited" : ""
+}
+
+/** The mechanics a comparison touched, the largest part of it first, for going through them one by one. */
+export const changedIn = (g: Layout, D: Compared) =>
+  g.ids.filter((id) => D.mark[id] && D.mark[id] !== "may").sort((a, b) => (D.size[b]?.share ?? 0) - (D.size[a]?.share ?? 0))
+
+/** Where a mechanic is that the version shown doesn't have. */
+export function whereabouts({ P, g, pair }: Shown, id: string): string {
+  const D = comparedOf(P, pair)
+  if (g.M[id]!.gone === "out") return "It is still there in Before."
+  return D && side(P, D.after)[id] ? "It is there in After." : "It came later than both of these versions."
+}
+
+/** What a mechanic's card says. What it needs and what relies on it stand beside the card, as notes. */
 function mechPanel(s: Shown, id: string): Panel {
   const { P, g, pair, after } = s
   const D = comparedOf(P, pair)
   const m = g.M[id]
   const W = (t: string) => bits(P, t)
   if (!m) return { title: "Not in the game", meta: "No version shown here has it.", groups: [] }
-  if (m.gone) {
-    const why =
-      m.gone === "out"
-        ? "It is still there in Before."
-        : D && side(P, D.after)[id]
-          ? "It is there in After."
-          : "It came later than both of these versions."
-    return { title: m.name, meta: m.gone === "out" ? "Not there any more" : "Not there yet", groups: [{ text: [x(why)] }] }
-  }
+  if (m.gone)
+    return {
+      title: m.name,
+      meta: m.gone === "out" ? "Not there any more" : "Not there yet",
+      groups: [{ text: [x(whereabouts(s, id))] }],
+    }
+  const r = D && after && !s.clean ? rewriteOf(P, D, id) : undefined
+  const said: Group[] = r?.edited
+    ? r.parts.map((p) => ({
+        ...(p.title !== undefined ? { title: p.title } : {}),
+        text: p.text.map((t) => asBits(P, t)),
+        points: p.points.map((t) => asBits(P, t)),
+        ...(p.edited ? { look: "edited" as const } : {}),
+        ...(p.is ? { is: p.is } : {}),
+      }))
+    : [
+        { text: m.text.map(W), points: m.points.map(W) },
+        ...m.sections.map((p): Group => ({ title: p.title, text: p.text.map(W), points: p.points.map(W) })),
+      ]
   const unfinished = ["idea", "planned", "building", "off"].includes(m.state)
-  const blocking = m.needs.filter((n) => g.M[n] && g.M[n].state !== "live")
-  const through = (all: Set<string>, direct: string[]) => more(all.size - direct.length, "more through those")
   const needs = m.needs.filter((n) => g.M[n])
-  const down = g.rev[id]!
+  const blocking = needs.filter((n) => g.M[n]!.state !== "live")
   const touching = P.changes.flatMap((c): Row[] => {
     const { size, plans, stated } = c.compared
     const what = [size[id] && "its code", stated.some((t) => t.id === id) && "its file", plans.includes(id) && "its plan"].filter(Boolean)
@@ -278,48 +424,33 @@ function mechPanel(s: Shown, id: string): Panel {
       : "",
     m.switches.length === 0 ? "The state and the description are written by hand. No switch in the code can confirm them." : "",
   ]
+  const code = m.code.length > 0
   return {
     title: m.name,
-    swatch: swatchOf(m),
-    meta: `${stateName(m)}, in ${P.areas[m.area] ?? m.area}${m.agreed !== undefined ? `. Agreed ${dayAndYear(m.agreed)}` : ["planned", "building", "off"].includes(m.state) ? ". No agreed date" : ""}`,
+    swatch: lookOf(m),
+    meta: `${stateName(m)}, in ${areaName(P, m.area)}${m.agreed !== undefined ? `. Agreed ${dayAndYear(m.agreed)}` : ["planned", "building", "off"].includes(m.state) ? ". No agreed date" : ""}`,
     groups: groups(
       D && after && happened(s, D, id),
-      { text: m.text.map(W), points: m.points.map(W) },
-      ...m.sections.map((p): Group => ({ title: p.title, text: p.text.map(W), points: p.points.map(W) })),
+      ...said.filter((p) => p.title !== undefined || p.text!.length + p.points!.length > 0),
       unfinished && {
         title: "In the way",
-        ...(blocking.length > 0
-          ? { rows: blocking.map((n) => line(g, n, stateName(g.M[n]!))) }
-          : { text: [x(needs.length > 0 ? "No other mechanic. Everything it needs is live." : "No other mechanic. It needs nothing.")] }),
+        text: [
+          blocking.length > 0
+            ? blocking.flatMap((n, k): Bit[] => [
+                ...(k > 0 ? x(", ") : []),
+                { k: g.M[n]!.name, go: { mech: n } },
+                ...x(` (${g.M[n]!.gone ? "not there" : stateName(g.M[n]!).toLowerCase()})`),
+              ])
+            : x(needs.length > 0 ? "No other mechanic. Everything it needs is live." : "No other mechanic. It needs nothing."),
+        ],
       },
-      {
-        title: "Needs",
-        half: true,
-        rows: needs.map((n) => line(g, n)),
-        ...(needs.length > 0
-          ? through(
-              reach(id, (n) => g.M[n]?.needs.filter((d) => g.M[d]) ?? []),
-              needs,
-            )
-          : { end: "Nothing" }),
-      },
-      {
-        title: "Relied on by",
-        half: true,
-        rows: down.map((n) => line(g, n)),
-        ...(down.length > 0
-          ? through(
-              reach(id, (n) => g.rev[n]!),
-              down,
-            )
-          : { end: "Nothing" }),
-      },
-      touching.length > 0 && { title: "Open changes that touch it", rows: touching },
-      links.length > 0 && { title: "Read more", points: links.map((l) => [l]), end: "These open outside this page." },
-      {
-        title: "How sure is this?",
-        text: [W(sure.filter(Boolean).join(" "))],
-        ...(m.code.length > 0 ? { end: `Code: ${m.code.join(", ")}` } : {}),
+      { title: "How sure is this?", text: [W(sure.filter(Boolean).join(" "))] },
+      touching.length > 0 && { title: `Open changes that touch it (${touching.length})`, fold: "changes", rows: touching },
+      (links.length > 0 || code) && {
+        title: links.length === 0 ? "Where its code is" : code ? "Read more, and where its code is" : "Read more",
+        fold: "more",
+        points: links.map((l) => [l]),
+        end: [links.length > 0 && "These open outside this page.", code && `Code: ${m.code.join(", ")}`].filter(Boolean).join(" "),
       },
     ),
   }
@@ -390,7 +521,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   const W = (t: string) => bits(P, t)
   const to = side(P, D.after)
   const both = { ...side(P, D.before), ...to }
-  const row = (id: string, note: string): Row => ({ name: both[id]!.name, note, swatch: swatchOf(both[id]!), go: { mech: id } })
+  const row = (id: string, note: string): Row => ({ name: both[id]!.name, note, swatch: swatchOf(P, both[id]!), go: { mech: id } })
   const files = (f: string[]) => `${f.slice(0, 2).map(shortPath).join(", ")}${f.length > 2 ? ` and ${f.length - 2} more` : ""}`
 
   // ── What the author says ──────────────────────────────────────────────────────────────────────────────────────────
@@ -429,7 +560,10 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   ])
   const told: Group = {
     title: c ? "Stated by the author" : "Stated in the files",
-    rows: D.stated.map((s) => row(s.id, how(s))),
+    rows: D.stated.map((s): Row => {
+      const quote = rewrittenIn(P, D, s.id)
+      return { ...row(s.id, how(s)), ...(quote.length > 0 ? { quote } : {}) }
+    }),
     text: [
       ...(!D.told
         ? [x("Nothing to compare. The mechanic files are newer than this, so the rest is read from the code.")]
@@ -449,7 +583,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
     ? "The config doesn’t say which files are the game’s code (`game_code`), so this can’t tell whether it changed."
     : D.files === 0
       ? "No game code changed."
-      : `**${some(D.lines, "line", "lines")}** of game code changed.${bare ? " The mechanics don’t name their code here, so the map can’t show which ones that touches." : loose === D.lines ? " None of them belong to a mechanic." : loose > 0 ? ` **${digits(loose)}** of them belong to no mechanic.` : ""}`
+      : `**${some(D.lines, "line", "lines")}** of game code changed.${bare ? " The mechanics don’t name their code here, so the wall can’t show which ones that touches." : loose === D.lines ? " None of them belong to a mechanic." : loose > 0 ? ` **${digits(loose)}** of them belong to no mechanic.` : ""}`
   const refs = (id: string) => {
     const all = since ? P.steps.filter((s) => s.compared.size[id] && s.number !== undefined).map((s) => `#${s.number}`) : []
     return all.length > 3 ? `${all.slice(0, 3).join(", ")} and ${all.length - 3} more` : all.join(", ")
@@ -460,7 +594,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
     ...(D.size[id] ? { percent: (D.size[id].share / Math.max(1, D.lines)) * 100 } : {}),
   })
   const code = [...new Set([...Object.keys(D.size), ...Object.keys(D.flipped)])]
-    .filter((id) => !D.appeared.includes(id) && !D.stated.some((s) => s.id === id && s.how === "added"))
+    .filter((id) => !D.appeared.includes(id))
     .sort((a, b) => Number(!!D.flipped[b]) - Number(!!D.flipped[a]) || (D.size[b]?.share ?? 0) - (D.size[a]?.share ?? 0))
   const cap = c ? 99 : 12
   const split = Object.values(D.size).some((s) => s.split !== "none")
@@ -485,10 +619,10 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
         ),
     ],
     ...(code.length > cap
-      ? more(code.length - cap, "more, in blue on the map")
+      ? more(code.length - cap, "more, in colour on the wall")
       : code.length > 0
         ? {
-            end: `A full bar is the whole change. From 10%, a mechanic is solid blue on the map.${split ? " Lines in a file that several share are split between them." : ""}`,
+            end: `A full bar is the whole change. From ${MUCH_}%, the share is blue on the wall.${split ? " Lines in a file that several share are split between them." : ""}`,
           }
         : {}),
   }
@@ -517,7 +651,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
         title: "Worked out: might be affected",
         text: [x("They rely on something that changed.")],
         rows: may.slice(0, 6).map((id) => row(id, `Relies on ${listed(reliesOn(D, to, id))}`)),
-        ...more(may.length - 6, "more, outlined on the map"),
+        ...more(may.length - 6, "more, outlined on the wall"),
       }
   const unknown: Group = {
     title: "Can’t be known from here",
@@ -538,7 +672,7 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
   const part =
     D.files === 0 || free < 10 || bare
       ? ""
-      : ` ${loose === D.lines ? "None" : `${free}%`} of ${since ? "the changed" : "its"} code belongs to ${loose === D.lines ? "a mechanic, so the map shows none of it" : "no mechanic, so the map shows only part of it"}.`
+      : ` ${loose === D.lines ? "None" : `${free}%`} of ${since ? "the changed" : "its"} code belongs to ${loose === D.lines ? "a mechanic, so the wall shows none of it" : "no mechanic, so the wall shows only part of it"}.`
   const page = (to: string) =>
     P.repo !== undefined && { points: [[{ k: c || step ? "Read it on GitHub" : "See every line on GitHub", href: `${P.repo}/${to}` }]] }
   const body = [
@@ -549,9 +683,9 @@ function comparePanel({ P, g, pair, all }: Shown): Panel {
       : outsideMap(
           false,
           P.code ? "Code that belongs to nobody" : "Code that belongs to no mechanic",
-          `The map can’t show it. Name it in its mechanic’s file${P.code ? ", or among the shared code if it serves many" : ""}.`,
+          `The wall can’t show it. Name it in its mechanic’s file${P.code ? ", or among the shared code if it serves many" : ""}.`,
         ),
-    outsideMap(true, "Shared code", "It serves many mechanics, so the map can’t show which ones notice."),
+    outsideMap(true, "Shared code", "It serves many mechanics, so the wall can’t show which ones notice."),
     relies,
     unknown,
   ]
@@ -657,7 +791,7 @@ function checkPanel({ P }: Shown): Panel {
             : []),
           ...(P.code
             ? [
-                `Whether code sits with the right mechanic. Of ${digits(P.code.files)} files of game code, ${P.code.shared} ${P.code.shared === 1 ? "is" : "are"} shared by many on purpose${P.code.unowned > 0 ? ` and ${P.code.unowned} ${P.code.unowned === 1 ? "belongs" : "belong"} to nobody` : ""}. A change there touches nothing on the map.`,
+                `Whether code sits with the right mechanic. Of ${digits(P.code.files)} files of game code, ${P.code.shared} ${P.code.shared === 1 ? "is" : "are"} shared by many on purpose${P.code.unowned > 0 ? ` and ${P.code.unowned} ${P.code.unowned === 1 ? "belongs" : "belong"} to nobody` : ""}. A change there touches nothing on the wall.`,
               ]
             : []),
         ].map((t) => x(t)),
@@ -672,7 +806,7 @@ function wrongPanel({ P, g }: Shown): Panel {
     meta: "Until this is settled, don’t trust the state shown.",
     groups: P.problems.map((p) => ({
       text: [bits(P, p.id !== undefined ? p.say : `\`${p.file}\`: ${p.say}`)],
-      ...(p.id !== undefined && g.M[p.id] ? { rows: [line(g, p.id, p.file)] } : {}),
+      ...(p.id !== undefined && g.M[p.id] ? { rows: [line(P, g, p.id, p.file)] } : {}),
     })),
   }
 }

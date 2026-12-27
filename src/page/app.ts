@@ -5,198 +5,465 @@
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
 import { inState, search } from "./find.ts"
-import { layOut, reach, side, type Layout } from "./map.ts"
-import { changeOf, comparedOf, panelOf, stepOf, swatchOf, type Group, type Pair, type Row, type Shown, type View } from "./panels.ts"
-import { brief, clock, day, hasGap, LITS, percent, share, some, type Bit, type Go, type Lit } from "./words.ts"
+import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
+import {
+  changedIn,
+  changeOf,
+  comparedOf,
+  lookOf,
+  MUCH_,
+  panelOf,
+  shareOf,
+  stepOf,
+  tagOf,
+  whereabouts,
+  type Group,
+  type Pair,
+  type Panel,
+  type Row,
+  type Shown,
+  type View,
+} from "./panels.ts"
+import {
+  boardOf,
+  heldOf,
+  isLegible,
+  isPhone,
+  linesThatFit,
+  linksOf,
+  threadsOf,
+  tipSpot,
+  wallOf,
+  within,
+  type Held,
+  type Place,
+  type Room,
+  type Wall,
+} from "./wall.ts"
+import { brief, clock, day, firstSentence, hasGap, LITS, missing, percent, some, type Bit, type Go, type Lit } from "./words.ts"
 
-type Look = { view: View; pair?: Pair | undefined; after: boolean; q: string; lit?: Lit | undefined; onMap: boolean }
-type Page = Look & { past: Look[]; all: boolean; at?: string; keyAt: Lit }
+type Look = { view: View; pair?: Pair | undefined; after: boolean; q: string; lit?: Lit | undefined }
+type Page = Look & {
+  past: Look[]
+  all: boolean
+  clean: boolean
+  fold?: Group["fold"] | undefined
+  /** The note the keyboard is at, and the state it is at in the key. */
+  at?: string
+  keyAt: Lit
+  /** How far the wall is zoomed and moved. */
+  z: number
+  x: number
+  y: number
+  /** The note pointed at, the one a list's row points at, and the pile that is spread out. */
+  over?: string | undefined
+  ring?: string | undefined
+  fan?: string | undefined
+  /** Whether every link is drawn. */
+  web: boolean
+  /** Whether the notes have landed. Lines and the card wait for that. */
+  calm: boolean
+  dragged: boolean
+  /** As measured: the header, and the words on the card. */
+  top: number
+  tall: number
+}
 
-/** Narrower than this, one thing is shown at a time (page.css has the same number). */
-const PHONE = 820
-/** The room for the areas' names, and the map's own margin in its window (page.css). */
-const NAMES = 86
-const INSET = 24
 const LOOKS_KEPT = 20
 const DAY = 86_400_000
+/** How long the notes fly (page.css), and a little more. */
+const FLIGHT = 440
+const TIP = 300
+/** The size of a note's name, and the smallest that any text on the page may be. */
+const NAME_SIZE = 13
+const SMALLEST = 12
 
 export function start() {
   const P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
   const app = document.getElementById("app")!
-  const page: Page = { ...opening(P, location.hash), past: [], all: false, keyAt: "live" }
-  let mapAt = 0
-  let left: View["k"] | undefined
+  const page: Page = {
+    ...opening(P, location.hash),
+    past: [],
+    all: false,
+    clean: false,
+    keyAt: "live",
+    z: 1,
+    x: 0,
+    y: 0,
+    web: false,
+    calm: true,
+    dragged: false,
+    top: 58,
+    tall: 0,
+  }
+  let wallAt = 0
+  let landing: ReturnType<typeof setTimeout> | undefined
+  let pointing: ReturnType<typeof setTimeout> | undefined
+  /** Where the pointer went down, while it may be dragging. */
+  let grip: { x: number; y: number; fromX: number; fromY: number } | undefined
+  let moved = false
   const layouts = new Map<string, Layout>()
+  const walls = new Map<string, Wall>()
+  const nameOf = (area: string) => areaName(P, area)
+
+  // ── What is shown ─────────────────────────────────────────────────────────────────────────────────────────────────
+  function layout(after = page.after): Layout {
+    const key = page.pair ? `${JSON.stringify(page.pair)}${after}` : ""
+    let g = layouts.get(key)
+    if (!g) layouts.set(key, (g = layOut(P, comparedOf(P, page.pair), after)))
+    return g
+  }
+  /** Whether a list stands beside the wall. A note that is picked up takes the whole width: its card is the list. */
+  const listed = () => page.view.k !== "wall" && page.view.k !== "mech"
+  const held = () => (page.view.k === "mech" && layout().M[page.view.id] ? page.view.id : undefined)
+  const room = (): Room => ({ w: innerWidth, h: innerHeight, top: page.top, listed: listed() })
+  const phone = () => isPhone(room())
+  function wall(): Wall {
+    const r = room()
+    const key = JSON.stringify([page.pair ?? 0, r.w, isPhone(r) ? 0 : [r.h, r.top, r.listed]])
+    let w = walls.get(key)
+    if (!w) {
+      if (walls.size > 40) walls.clear()
+      walls.set(key, (w = wallOf(layout(), nameOf, r)))
+    }
+    return w
+  }
+  const around = (id: string): Held => heldOf(layout(), id, room(), page.tall, page.fan)
 
   // ── Moving about ──────────────────────────────────────────────────────────────────────────────────────────────────
-  const look = (): Look => ({ view: page.view, pair: page.pair, after: page.after, q: page.q, lit: page.lit, onMap: page.onMap })
-  const go = (next: Partial<Look>) => {
-    page.past = [...page.past, look()].slice(-LOOKS_KEPT)
-    set({ onMap: false, ...next })
-  }
-  const start_ = (next: Partial<Look>) => {
-    page.past = []
-    set({ q: "", lit: undefined, onMap: false, ...next })
-  }
+  const look = (): Look => ({ view: page.view, pair: page.pair, after: page.after, q: page.q, lit: page.lit })
+  const kept = () => [...page.past, look()].slice(-LOOKS_KEPT)
+  const go = (next: Partial<Look>) => set({ past: kept(), ...next })
+  const start_ = (next: Partial<Look>) => set({ past: [], q: "", lit: undefined, ...next })
   const samePair = (a?: Pair, b?: Pair) => JSON.stringify(a) === JSON.stringify(b)
-  const back = () => {
-    left = page.view.k
-    const to = page.past.pop() ?? {
-      view: { k: page.pair ? "cmp" : "next" } as View,
-      pair: page.pair,
-      after: true,
-      q: "",
-      lit: undefined,
-      onMap: !page.pair,
-    }
-    set({ ...to, after: samePair(to.pair, page.pair) ? page.after : to.after })
+  /** The notes picked up one after another, before the one in hand. */
+  const trail = (): Look[] => {
+    if (page.view.k !== "mech") return []
+    let from = page.past.length
+    while (page.past[from - 1]?.view.k === "mech") from--
+    return page.past.slice(from)
   }
+  /** Back to one of the looks before this one. */
+  const backTo = (k: number) => {
+    const to: Look = page.past[k] ?? { view: { k: page.pair ? "cmp" : "wall" }, pair: page.pair, after: page.after, q: "", lit: undefined }
+    if (page.view.k === "mech") page.at = page.view.id
+    set({ ...to, past: page.past.slice(0, Math.max(0, k)), after: samePair(to.pair, page.pair) ? page.after : to.after })
+  }
+  const back = () => backTo(page.past.length - 1)
+  const shut = () => start_({ view: { k: "wall" } })
   const follow = (to: Go) => {
     if ("all" in to) {
       page.all = true
       draw()
+    } else if ("clean" in to) {
+      page.clean = to.clean
+      draw()
     } else if ("mech" in to) {
+      if (page.view.k === "mech" && page.view.id === to.mech) return
+      const been = trail().findIndex((l) => l.view.k === "mech" && l.view.id === to.mech)
       page.at = to.mech
-      if (page.view.k === "mech" && page.view.id === to.mech) back()
+      if (been >= 0) backTo(page.past.length - trail().length + been)
       else go({ view: { k: "mech", id: to.mech } })
     } else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
 
-  function set(next: Partial<Look>) {
-    const was = { view: page.view, onMap: page.onMap }
-    if (was.onMap) mapAt = scrollY
+  function set(next: Partial<Look & Pick<Page, "past">>) {
+    const [was, pair] = [page.view, page.pair]
+    const shape = () => JSON.stringify([held(), listed(), page.pair])
+    const before = shape()
+    if (was.k === "wall") wallAt = scrollY
     Object.assign(page, next, { all: false })
+    if (was !== page.view) Object.assign(page, { fold: undefined, fan: undefined, ring: undefined, over: undefined })
+    if (before !== shape()) fly()
+    // Whoever reads only the new text does so for all of one comparison, and starts the next with what changed.
+    if (!samePair(pair, page.pair)) page.clean = false
     try {
       history.replaceState(null, "", hashOf(page) || location.pathname + location.search)
     } catch {
       // Some browsers refuse this for a file. Only a reload loses its place then.
     }
     draw()
-    const moved = was.view !== page.view
-    // On a phone the page itself scrolls: each panel starts at its top, and the map comes back where it was left.
-    if (innerWidth <= PHONE && (moved || was.onMap !== page.onMap)) scrollTo(0, page.onMap ? mapAt : 0)
-    if (moved) {
-      one(".panel").scrollTop = 0
-      intoView()
-    }
-    if (moved || was.onMap !== page.onMap) keepFocus()
+    if (was === page.view) return
+    // On a phone the page itself scrolls: each list starts at its top, and the wall comes back where it was left.
+    if (phone()) scrollTo(0, page.view.k === "wall" ? wallAt : 0)
+    for (const el of app.querySelectorAll(".panel, .card")) if (page.view.k !== "results" || was.k !== "results") el.scrollTop = 0
+    keepFocus(was)
   }
 
-  const one = (selector: string) => app.querySelector<HTMLElement>(selector)!
-  const tileOf = (id: string) => app.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+  /** The notes go to new places. Lines wait until they have landed. */
+  function fly() {
+    clearTimeout(landing)
+    clearTimeout(pointing)
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return void (page.calm = true)
+    page.calm = false
+    landing = setTimeout(() => {
+      page.calm = true
+      if (app.isConnected) draw()
+    }, FLIGHT)
+  }
+
+  const one = (selector: string) => app.querySelector<HTMLElement>(selector)
+  const noteOf = (id: string) => app.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+  const isShown = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.isConnected && el.offsetParent !== null
 
   /** What had the focus can leave the page with the view: hand it on, never drop it. */
-  function keepFocus() {
+  function keepFocus(was: View) {
     const at = document.activeElement as HTMLElement | null
-    const from = left
-    left = undefined
-    if (from === undefined && at && at !== document.body && at.isConnected && at.offsetParent !== null) return
-    const map = innerWidth <= PHONE ? page.onMap : from === "mech"
-    const to = map && page.at !== undefined ? tileOf(page.at) : one("#head")
+    const lost = !at || at === document.body || !isShown(at)
+    const note = page.at !== undefined ? noteOf(page.at) : null
+    const to =
+      page.view.k === "mech"
+        ? one("#head")
+        : was.k === "mech" && isShown(note) && (lost || !at.closest(".top"))
+          ? note
+          : !lost
+            ? undefined
+            : page.view.k === "wall"
+              ? (note ?? one(".n[tabindex='0']"))
+              : one("#head")
+    // Not scrolled to: it may still be flying, and the page is already where it should be.
     to?.focus({ preventScroll: true })
   }
 
-  /** Bring the chosen mechanic into the map's window when it is outside it. */
-  function intoView() {
-    const pane = one(".pane")
-    const at = page.view.k === "mech" ? spot(page.view.id) : undefined
-    if (!at) return
-    const { scrollTop, scrollLeft, clientHeight, clientWidth } = pane
-    if (pane.scrollHeight > clientHeight + 4 && (at.middle < scrollTop + 20 || at.middle > scrollTop + clientHeight - 60))
-      pane.scrollTop = at.middle - clientHeight / 2
-    // The areas' names stay over the left edge, and the map begins a little inside its window.
-    if (pane.scrollWidth > clientWidth + 4 && (at.left < scrollLeft + NAMES || at.right + INSET > scrollLeft + clientWidth))
-      pane.scrollLeft = (at.left + at.right) / 2 + INSET - clientWidth / 2
+  // ── Zooming and dragging ──────────────────────────────────────────────────────────────────────────────────────────
+  /** The nearest place where the wall fills its window, or stands in the middle of it. */
+  function place(z: number, x: number, y: number) {
+    const { W, H } = boardOf(room())
+    const [w, h] = [wall().W * z, wall().H * z]
+    page.z = z
+    page.x = w <= W + 1 ? (W - w) / 2 : within(W - w, x, 0)
+    page.y = h <= H + 1 ? (z < 1 ? (H - h) / 2 : 0) : within(H - h, y, 0)
+  }
+  const fitting = () => Math.min(1, boardOf(room()).H / Math.max(1, wall().H))
+  function zoom(by: number, px?: number, py?: number) {
+    const { W, H } = boardOf(room())
+    const asked = within(Math.min(fitting(), 0.6), page.z * by, 3)
+    const z = Math.abs(asked - 1) < 0.04 ? 1 : asked
+    const [cx, cy, r] = [px ?? W / 2, py ?? H / 2, z / page.z]
+    place(z, cx - (cx - page.x) * r, cy - (cy - page.y) * r)
+    draw()
+  }
+  const fit = (z: number) => () => {
+    place(z, 0, 0)
+    draw()
+  }
+  /** Move the wall just enough to show a note reached from the keyboard. */
+  function reveal(id: string) {
+    const [b, { W, H }] = [wall().at[id], boardOf(room())]
+    if (!b) return
+    const [left, top] = [b.x * page.z + page.x, b.y * page.z + page.y]
+    const [right, bottom] = [left + b.w * page.z, top + b.h * page.z]
+    place(
+      page.z,
+      page.x + (left < 20 ? 20 - left : right > W - 20 ? W - 20 - right : 0),
+      page.y + (top < 30 ? 30 - top : bottom > H - 10 ? H - 10 - bottom : 0),
+    )
+  }
+  const isFree = () => held() === undefined && !phone()
+  /** Whether the notes are too small to hold their names, and only show their colours. */
+  const isFar = () => {
+    const b = isFree() && page.z < 1 ? wall().at[layout().ids[0]!] : undefined
+    return !!b && !isLegible(b.w * page.z, b.h * page.z)
+  }
+  const noteAt = (e: Event) => (e.target as Element).closest?.<HTMLElement>(".n[data-id]")?.dataset["id"]
+  const board = {
+    onwheel: (e: WheelEvent) => {
+      if (!isFree()) return
+      e.preventDefault()
+      const at = one(".board")!.getBoundingClientRect()
+      // Two fingers on a touchpad move the wall, and a mouse's wheel zooms.
+      const isPad = !e.ctrlKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 40))
+      if (isPad) {
+        place(page.z, page.x - e.deltaX, page.y - e.deltaY)
+        draw()
+      } else zoom(Math.exp(-within(-120, e.deltaY, 120) * (e.ctrlKey ? 0.01 : 0.0022)), e.clientX - at.left, e.clientY - at.top)
+    },
+    onpointerdown: (e: PointerEvent) => {
+      moved = false
+      if (isFree() && e.button === 0) grip = { x: e.clientX, y: e.clientY, fromX: page.x, fromY: page.y }
+    },
+    onmouseover: (e: MouseEvent) => {
+      if (phone() || grip) return
+      const id = noteAt(e)
+      clearTimeout(pointing)
+      if (id !== page.over) pointing = setTimeout(() => point(id), id === undefined ? 60 : 130)
+    },
+    onmouseleave: () => {
+      clearTimeout(pointing)
+      point(undefined)
+    },
+    // The browser scrolls to what gets the focus, but here the wall is moved instead.
+    onscroll: (e: Event) => {
+      if (!phone()) Object.assign(e.currentTarget as HTMLElement, { scrollTop: 0, scrollLeft: 0 })
+    },
+  }
+  function point(id: string | undefined) {
+    if (page.over === id) return
+    page.over = id
+    draw()
+  }
+  function onMove(e: PointerEvent) {
+    if (!grip) return
+    const [dx, dy] = [e.clientX - grip.x, e.clientY - grip.y]
+    if (!moved && Math.hypot(dx, dy) < 5) return
+    moved = true
+    Object.assign(page, { dragged: true, over: undefined })
+    place(page.z, grip.fromX + dx, grip.fromY + dy)
+    draw()
+  }
+  function onRelease() {
+    grip = undefined
+    if (!page.dragged) return
+    page.dragged = false
+    draw()
+  }
+  function onFocus(e: FocusEvent) {
+    const id = noteAt(e)
+    const row = (e.target as Element).closest<HTMLElement>("[data-m]")
+    if (e.type === "focusout") {
+      if (id !== undefined) point(undefined)
+      if (row && page.ring !== undefined && !(e.relatedTarget as Element | null)?.closest("[data-m]")) {
+        page.ring = undefined
+        draw()
+      }
+      return
+    }
+    if (row && row.dataset["m"] !== page.ring) {
+      page.ring = row.dataset["m"]
+      return draw()
+    }
+    if (id === undefined || phone() || !(e.target as Element).matches(":focus-visible")) return
+    page.at = id
+    if (held() === undefined) reveal(id)
+    page.over = id
+    draw()
   }
 
-  // ── The lines between mechanics ───────────────────────────────────────────────────────────────────────────────────
-  /** Where a tile stands, from the map's own corner. */
-  function spot(id: string) {
-    const tile = tileOf(id)
-    if (!tile) return undefined
-    const map = one(".grid")
-    let [left, top] = [0, 0]
-    for (let n: HTMLElement | null = tile; n && n !== map; n = n.offsetParent as HTMLElement | null) {
-      left += n.offsetLeft
-      top += n.offsetTop
+  // ── The keyboard ──────────────────────────────────────────────────────────────────────────────────────────────────
+  function onKey(e: KeyboardEvent) {
+    if (!app.isConnected || e.defaultPrevented) return
+    const at = e.target as HTMLElement
+    const isTyping = at.matches?.("input")
+    const sel = held()
+    if (e.key === "Escape" && !isTyping) {
+      if (page.fan !== undefined) spread(page.fan)
+      else if (sel !== undefined) back()
+      else if (listed()) shut()
+      else return
+      return e.preventDefault()
     }
-    const row = tile.closest<HTMLElement>(".row")!
-    return {
-      left,
-      right: left + tile.offsetWidth,
-      middle: Math.round(top + tile.offsetHeight / 2),
-      top: row.offsetTop,
-      end: row.offsetTop + row.offsetHeight,
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey || !at.closest?.(".board")) return
+    if (isFree()) {
+      if (e.key === "+" || e.key === "=") return zoom(1.25)
+      if (e.key === "-") return zoom(0.8)
+      if (e.key === "0") return fit(1)()
     }
+    const step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, [number, number]>)[
+      e.key
+    ]
+    if (!step) return
+    // A card that is longer than its window scrolls with the arrows, as any text does.
+    const card = at.closest<HTMLElement>(".card")
+    if (card && step[1] !== 0 && card.scrollHeight > card.clientHeight + 1) return
+    e.preventDefault()
+    const spots = sel === undefined ? wall().at : around(sel).at
+    const here = noteAt(e) ?? sel ?? page.at ?? layout().ids[0]
+    const from = here !== undefined ? spots[here] : undefined
+    if (!from) return
+    /** The nearest note in the arrow's direction; one straight ahead before one off to the side. */
+    let best: { id: string; far: number } | undefined
+    for (const [id, b] of Object.entries(spots)) {
+      if (id === here || b.k === "pile" || b.k === "sel") continue
+      const [dx, dy] = [b.x + b.w / 2 - from.x - from.w / 2, b.y + b.h / 2 - from.y - from.h / 2]
+      const along = dx * step[0] + dy * step[1]
+      const far = along + (Math.abs(dx * step[1]) + Math.abs(dy * step[0])) * 2.2
+      if (along >= 4 && (!best || far < best.far)) best = { id, far }
+    }
+    if (best) focusNote(best.id)
+    else if (sel !== undefined && !card) one("#head")?.focus({ preventScroll: true })
   }
-  type Spot = NonNullable<ReturnType<typeof spot>>
-  /** A line runs only where no tile is: down the gaps between columns, and along the edges between areas. */
-  const wire = (a: Spot, b: Spot, nextColumn: boolean) => {
-    const edge = a.top === b.top ? (a.middle - a.top < a.end - a.middle ? a.top : a.end) : b.top < a.top ? b.end : b.top
-    return `M${a.right} ${a.middle}H${a.right + 7}${nextColumn ? "" : `V${edge}H${b.left - 7}`}V${b.middle}H${b.left}`
+  function focusNote(id: string) {
+    page.at = id
+    draw()
+    noteOf(id)?.focus({ preventScroll: !phone(), focusVisible: true } as FocusOptions)
   }
-  function connect() {
-    const { view } = page
-    let d = ""
-    if (view.k === "mech" && one(".grid").offsetWidth > 500) {
-      const g = layout()
-      const at = spot(view.id)
-      const join = (from: string, to: string, a?: Spot, b?: Spot) => {
-        if (a && b) d += wire(a, b, g.depth[to] === g.depth[from]! + 1)
-      }
-      for (const n of g.M[view.id]?.needs ?? []) join(n, view.id, spot(n), at)
-      for (const n of g.rev[view.id] ?? []) join(view.id, n, at, spot(n))
+  /** Spread a pile out, or put it together again. */
+  function spread(area: string) {
+    const isOpen = page.fan === area
+    page.fan = isOpen ? undefined : area
+    page.over = undefined
+    draw()
+    if (isOpen) return one(`[data-pile="${CSS.escape(area)}"]`)?.focus({ preventScroll: true })
+    const first = Object.entries(around(held()!).at).find(([, b]) => b.k === "fan")
+    if (first) {
+      page.at = first[0]
+      draw()
+      noteOf(first[0])?.focus({ preventScroll: true })
     }
-    app.querySelector(".lines path")!.setAttribute("d", d)
   }
 
   // ── Drawing ───────────────────────────────────────────────────────────────────────────────────────────────────────
-  /** Letters that fit across the map, for sharing the width between its columns. */
-  function room() {
-    const type = Math.min(14, Math.max(12, innerHeight * 0.005 + 8.6))
-    const panel = innerWidth <= PHONE ? 0 : innerWidth > 1380 ? 372 : 340
-    return Math.max(0, Math.round((innerWidth - panel - 46 - 90) / type / 0.475))
-  }
-  function layout(): Layout {
-    const key = `${room()} ${page.pair ? `${JSON.stringify(page.pair)}${page.after}` : ""}`
-    let g = layouts.get(key)
-    if (!g) layouts.set(key, (g = layOut(P, room(), comparedOf(P, page.pair), page.after)))
-    return g
-  }
+  let isDrawing = false
   function draw() {
+    // Taking away what has the focus tells the page so, in the middle of drawing.
+    if (isDrawing) return
+    isDrawing = true
+    // What is drawn has to be measured, and what was measured can move what is drawn.
+    for (let k = 0; k < 3; k++) {
+      if (isFree()) place(page.z, page.x, page.y)
+      patch(app, [drawApp()])
+      const top = one(".top")!.offsetHeight || page.top
+      const tall = Math.ceil(one(".card > .words")?.offsetHeight ?? 0) || page.tall
+      if (top === page.top && Math.abs(tall - page.tall) <= 1) break
+      Object.assign(page, { top, tall })
+    }
+    placeTip()
+    isDrawing = false
+  }
+
+  function drawApp(): Drawn {
     const g = layout()
-    const shown: Shown = {
+    const s: Shown = {
       P,
       g,
       after: page.after,
       all: page.all,
+      clean: page.clean,
       q: page.q,
       ...(page.pair ? { pair: page.pair } : {}),
       ...(page.lit ? { lit: page.lit } : {}),
     }
-    patch(app, [drawApp(shown)])
-    connect()
-  }
-
-  function drawApp(s: Shown): Drawn {
+    const sel = held()
+    const isWall = sel === undefined && !phone()
+    const how = [
+      "app",
+      sel !== undefined && "picked",
+      listed() && "listed",
+      page.dragged && "drag",
+      isFar() && "far",
+      isWall && page.z < 1 && (wall().at[g.ids[0]!]?.h ?? 0) * page.z < 45 && "tight",
+      isWall && page.z >= 1.55 && "close",
+    ]
     return h(
       "div",
-      { class: `app ${page.onMap ? "at-map" : "at-panel"}` },
+      { class: how.filter(Boolean).join(" ") },
       header(s),
-      phoneNav(s),
-      key(s),
-      h("div", { class: "body" }, map(s), panel(s)),
+      h("div", { class: "body" }, drawBoard(s, sel), listed() && list(s)),
+      sel === undefined && foot(s),
     )
   }
 
-  function header({ P, pair, after }: Shown): Drawn {
+  function header(s: Shown): Drawn {
+    const { pair, after } = s
     const c = changeOf(P, pair)
     const inGame = !pair || (after ? "since" in pair : !!c && c.on.length === 0)
     const tone = inGame ? "" : c ? " on" : " past"
     const search_ = (e: Event) => {
       const q = (e.target as HTMLInputElement).value
-      const asks = q.trim().length > 1
-      start_({ q, view: { k: asks ? "results" : page.pair ? "cmp" : "next" }, onMap: asks ? false : page.onMap })
+      if (q.trim().length > 1) return start_({ q, view: { k: "results" } })
+      // One letter finds nothing yet, so what is shown stays, until there were results to put away.
+      if (page.view.k === "results" && !page.lit) return start_({ q, view: { k: page.pair ? "cmp" : "wall" } })
+      set({ q })
     }
     const half = (isAfter: boolean, small: string, name: string) =>
       h(
@@ -210,7 +477,7 @@ export function start() {
         ),
       )
     const n = P.problems.length
-    // Both sides' words share one place, so the header is as tall in Before as in After and the map stays put.
+    // Both sides' words share one place, so the header is as tall in Before as in After and the wall stays put.
     const heads = pair ? [true, false] : [true]
     return h(
       "header",
@@ -246,7 +513,11 @@ export function start() {
       !!pair &&
         h(
           "button",
-          { type: "button", class: "leave", onclick: () => start_({ pair: undefined, after: true, view: { k: c ? "changes" : "next" } }) },
+          {
+            type: "button",
+            class: "leave",
+            onclick: () => start_({ pair: undefined, after: true, view: { k: c && listed() ? "changes" : "wall" } }),
+          },
           "Stop comparing",
         ),
       n > 0 &&
@@ -261,38 +532,421 @@ export function start() {
         h("span", { class: "unseen" }, "Find a mechanic by name or by what it does"),
         h("input", { type: "search", value: page.q, oninput: search_, placeholder: "Find by name or by what it does" }),
       ),
+      tabs(s),
     )
   }
 
-  const tabs = (s: Shown): [string, boolean, Partial<Look>][] => {
-    const c = changeOf(s.P, s.pair)
+  function tabs({ pair }: Shown): Drawn {
     const { k } = page.view
-    return [
-      ["Next", k === "next", { view: { k: "next" } }],
-      [`Changes ${s.P.changes.length}`, k === "changes" || (k === "cmp" && !!c), { view: { k: "changes" } }],
-      ...(s.P.since
-        ? [
-            ["Compare", k === "cmp" && !c, { view: { k: "cmp" }, ...(s.pair ? {} : { pair: { since: true }, after: true }) }] as [
-              string,
-              boolean,
-              Partial<Look>,
-            ],
-          ]
-        : []),
-    ]
-  }
-  function phoneNav(s: Shown): Drawn {
-    const button = (name: string, on: boolean, onclick: () => void) =>
-      h("button", { type: "button", class: on ? "y" : "", "aria-current": on ? "page" : undefined, onclick }, name)
+    const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
+    const tab = (name: string, on: boolean, next: Partial<Look>, only = false) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: [only && "only", on && "y"].filter(Boolean).join(" "),
+          "aria-pressed": String(on),
+          // Pressed once more it closes its list, except on a phone, where the wall has a button of its own.
+          onclick: () => (only || (on && !phone()) ? shut() : start_(next)),
+        },
+        name,
+      )
     return h(
       "nav",
-      { class: "phone seg", "aria-label": "Pages" },
-      button("The game", page.onMap, () => set({ onMap: true })),
-      tabs(s).map(([name, on, to]) => button(name.replace(/ \d+$/, ""), !page.onMap && on, () => start_(to))),
+      { class: "seg", "aria-label": "Lists beside the wall" },
+      tab("The wall", !listed(), {}, true),
+      tab("What’s next", k === "next", { view: { k: "next" } }),
+      tab(`Changes ${P.changes.length}`, k === "changes", { view: { k: "changes" } }),
+      (!!pair || !!P.since) &&
+        tab(number !== undefined ? `#${number}` : "Compare", k === "cmp", {
+          view: { k: "cmp" },
+          ...(pair ? {} : { pair: { since: true }, after: true }),
+        }),
     )
   }
 
-  function key({ P, g, pair }: Shown): Drawn {
+  // ── The wall ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  function drawBoard(s: Shown, sel: string | undefined): Drawn {
+    const { g } = s
+    const spots: Wall | Held = sel === undefined ? wall() : around(sel)
+    const isPicked = "card" in spots
+    const lines = { all: "", one: "", two: "", hot: "" }
+    if (page.calm && !phone() && page.fan === undefined) {
+      const isHot = (l: { from: string; to: string }) => page.over !== undefined && (l.from === page.over || l.to === page.over)
+      if (isPicked) {
+        for (const l of threadsOf(g, sel!, spots)) {
+          lines[l.far ? "two" : "one"] += l.d
+          if (isHot(l)) lines.hot += l.d
+        }
+      } else if (page.web) {
+        for (const l of linksOf(g, spots)) lines[isHot(l) ? "hot" : "all"] += l.d
+      }
+    }
+    const box = (b: { x: number; y: number; w: number }) => `left:${b.x}px;top:${b.y}px;width:${b.w}px`
+    const { z, x, y } = page
+    const move = isPicked || phone() ? "none" : `translate(${x}px,${y}px) scale(${z})`
+    return h(
+      "main",
+      {
+        class: "board",
+        "aria-label": "The wall. Move between notes with the arrow keys. Enter picks one up, and Escape puts it back",
+        style: phone() ? `height:${spots.H}px` : undefined,
+        ...board,
+      },
+      h(
+        "div",
+        { class: "world", style: `transform:${move};--small:${isPicked || z >= 1 || phone() ? SMALLEST : SMALLEST / z}px` },
+        h(
+          "svg",
+          { class: "ln", "aria-hidden": "true" },
+          (["all", "two", "one", "hot"] as const).map((k) => h("path", { class: `ln-${k}`, d: lines[k] })),
+        ),
+        isPicked
+          ? spots.heads.map((a, k) =>
+              h("h3", { key: `head ${k}`, class: `hd c${a.right ? " right" : ""}${page.calm ? "" : " away"}`, style: box(a) }, a.words),
+            )
+          : spots.heads.map((a) =>
+              h(
+                "h2",
+                {
+                  key: `area ${a.area}`,
+                  class: "hd",
+                  style: `left:${a.x}px;top:${a.y}px;max-width:${a.w}px;font-size:${isFar() ? Math.min(30, 17 / z) : z > 1 ? Math.max(8, 15 / z) : phone() ? 15 : Math.max(15, SMALLEST / z)}px`,
+                },
+                nameOf(a.area),
+              ),
+            ),
+        notes(s, sel, spots),
+      ),
+      g.ids.length === 0 && h("p", { class: "empty" }, "No mechanic has a file yet."),
+      isPicked && card(s, sel!, spots),
+      isPicked && ways(sel!, spots),
+      isPicked && walkThrough(s, sel!),
+      isPicked && spots.piles.filter((p) => p.ids.length > 0).map((p) => pile(s, p)),
+      tip(s, sel),
+    )
+  }
+
+  function notes(s: Shown, sel: string | undefined, spots: Wall | Held): Drawn[] {
+    const { g, pair, after, lit } = s
+    const D = comparedOf(P, pair)
+    const c = changeOf(P, pair)
+    const on = !!D && after
+    const found = page.view.k === "results" ? new Set(lit ? inState(g, lit) : search(P, g, page.q).ids) : undefined
+    const numbers = new Map(
+      page.view.k === "next" && !D ? P.roadmap.flatMap((r) => (r.id !== undefined ? [[r.id, r.number] as const] : [])) : [],
+    )
+    const past = !!pair && !("since" in pair && after) && !c
+    const wrong = new Set(past ? [] : P.problems.map((p) => p.id).filter((id) => !(c && on && D.stated.some((t) => t.id === id))))
+    const near = page.over !== undefined && sel === undefined && g.M[page.over] ? [...g.M[page.over]!.needs, ...g.rev[page.over]!] : []
+    const ringed = new Set(page.ring !== undefined ? [page.ring] : near)
+    const { z } = page
+    const isWall = sel === undefined && !phone()
+    const isClose = isWall && z >= 1.55
+    const reachable = (id?: string) => id !== undefined && !!spots.at[id] && !["pile", "sel"].includes(spots.at[id].k)
+    const side_ = "card" in spots ? spots : undefined
+    const stop = [page.at, side_?.right.find(reachable), side_?.left.find(reachable), g.ids[0]].find(reachable)
+    /** Whether the version shown has the tie that puts a note where it is: the places are those of both sides. */
+    const isTied = (id: string): boolean => {
+      if (!side_ || !D) return true
+      const needs = (a: string, b: string) => g.M[a]!.needs.includes(b)
+      if (side_.left.includes(id)) return needs(sel!, id)
+      if (side_.right.includes(id)) return needs(id, sel!)
+      if (side_.farLeft.includes(id)) return side_.left.some((n) => needs(n, id))
+      if (side_.farRight.includes(id)) return side_.right.some((n) => needs(id, n))
+      return true
+    }
+
+    return g.ids.map((id, j) => {
+      const m = g.M[id]!
+      const b: Place = spots.at[id]!
+      const mark = on ? D.mark[id] : undefined
+      const isOut = b.k === "pile" || b.k === "sel"
+      const part = on && mark && mark !== "may" ? shareOf(D, id) : undefined
+      const isLoose = !isTied(id)
+      const tag = isLoose && !m.gone ? (after ? "No longer" : "Not yet") : tagOf(s, id)
+      const still = on && !m.gone && D.still.includes(id)
+      const isMute = !m.gone && (found && found.size > 0 ? !found.has(id) : on ? !mark || mark === "may" : false)
+      const number = numbers.get(id)
+      const look = [
+        `n k-${b.k}`,
+        paintOf(P, m.area),
+        m.gone ? "none" : lookOf(m),
+        isMute && b.k !== "sel" && "mute",
+        mark === "may" && "may",
+        page.ring === id || ringed.has(id) ? "ring" : "",
+        page.over === id && "up",
+        b.thin && "thin",
+        b.wrap && "wrap",
+        isLoose && "loose",
+        wrong.has(id) && "bad",
+      ]
+      const name = sel !== undefined ? g.M[sel]!.name : ""
+      const says = [
+        m.name,
+        m.gone ? tagOf(s, id).toLowerCase() : LITS[m.state][0],
+        `in ${nameOf(m.area)}`,
+        !m.gone && tagOf(s, id, true),
+        !m.gone && hasGap(m) && "has known gaps",
+        number !== undefined && `number ${number} on the roadmap`,
+        mark === "may" ? "might be affected" : part !== undefined && `its code is ${percent(part)} of the change`,
+        still && "its description didn’t change",
+        wrong.has(id) && "disagrees with the code",
+        isLoose
+          ? `${after ? "no longer" : "not yet"} tied to ${name}`
+          : side_?.left.includes(id)
+            ? `needed by ${name}`
+            : side_?.right.includes(id)
+              ? `relies on ${name}`
+              : (side_?.farLeft.includes(id) || side_?.farRight.includes(id)) && `one step further from ${name}`,
+      ]
+      const size =
+        b.k === "two" ? 12.5 : !isWall ? NAME_SIZE : z > 1 ? Math.min(17, NAME_SIZE + (z - 1) * 2.4) / z : Math.max(NAME_SIZE, SMALLEST / z)
+      const lines =
+        b.k === "wall"
+          ? phone()
+            ? 5
+            : isClose
+              ? 2
+              : linesThatFit(b.h * Math.min(1, z))
+          : b.k === "one"
+            ? Math.min(3, Math.max(1, Math.floor((b.h - 1) / 15)))
+            : 2
+      const more = isClose && !m.gone ? firstSentence(m.text[0] ?? m.points[0] ?? "") : ""
+      const moreLines = Math.max(1, Math.floor((b.h * z - 12 - Math.ceil((m.name.length * 8.2) / (b.w * z - 16)) * 17.5) / 16.4))
+      const wait = page.calm ? 0 : (j * 37) % 70
+      return h(
+        "button",
+        {
+          key: id,
+          type: "button",
+          class: look.filter(Boolean).join(" "),
+          "data-id": id,
+          tabindex: id === stop ? "0" : "-1",
+          "aria-hidden": isOut ? "true" : undefined,
+          "aria-label": says.filter(Boolean).join(", "),
+          "aria-describedby": page.over === id && !isOut ? "tip" : undefined,
+          style: `transform:translate(${b.x}px,${b.y}px);width:${b.w}px;height:${b.h}px;font-size:${size}px;--wait:${wait}ms`,
+          // A drag that ends on a note is no click. One from the keyboard has no detail, and always is.
+          onclick: (e: MouseEvent) => (moved && e.detail !== 0 ? (moved = false) : follow({ mech: id })),
+        },
+        number !== undefined && h("span", { class: "num" }, String(number)),
+        h("span", { class: "nm", style: `-webkit-line-clamp:${lines}` }, m.name),
+        more !== "" && h("span", { class: "mo", style: `font-size:${NAME_SIZE / z}px;-webkit-line-clamp:${moreLines}` }, more),
+        (still || tag !== "" || part !== undefined) &&
+          h(
+            "span",
+            { class: "st", "aria-hidden": "true" },
+            still && h("span", { class: "sk" }, "!"),
+            tag !== "" && h("span", { class: "tg" }, tag),
+            part !== undefined && h("span", { class: `pc${part >= MUCH_ ? " big" : ""}` }, part < 1 ? "<1%" : `${part}%`),
+          ),
+      )
+    })
+  }
+
+  // ── A note picked up ──────────────────────────────────────────────────────────────────────────────────────────────
+  function card(s: Shown, id: string, { card: b }: Held): Drawn {
+    // Both sides' words share the card, so that it is as tall in Before as in After and nothing moves between them.
+    const sides = s.pair ? [true, false] : [s.after]
+    const m = s.g.M[id]!
+    return h(
+      "section",
+      {
+        class: `card ${paintOf(P, m.area)}${m.gone ? " none" : ""}${page.calm ? "" : " away"}`,
+        "aria-label": "The note you picked up",
+        style: `left:${b.x}px;top:${b.y}px;width:${b.w}px${phone() ? "" : `;max-height:${b.h}px`}`,
+      },
+      h(
+        "div",
+        { class: "words strip" },
+        sides.map((after) => {
+          const isShown_ = after === s.after
+          const p = panelOf(isShown_ ? s : { ...s, after, g: layout(after) }, page.view)
+          return h(
+            "div",
+            { key: String(after), class: isShown_ ? "" : "hid" },
+            title(p, isShown_),
+            h("div", { class: "groups" }, p.groups.map(group)),
+          )
+        }),
+      ),
+    )
+  }
+
+  /** The way back: the whole wall, then the notes picked up before this one. */
+  function ways(id: string, { card: b }: Held): Drawn {
+    const before = trail()
+    const from = page.past.length - before.length
+    const toList = (page.past[from - 1]?.view.k ?? (page.pair ? "cmp" : "wall")) !== "wall"
+    return h(
+      "nav",
+      { class: "trail", "aria-label": "Notes you picked up", style: phone() ? undefined : `max-width:${b.x - 44}px` },
+      // On a phone a list takes the wall's place, and then that is where this leads.
+      h("button", { type: "button", onclick: () => backTo(from - 1) }, phone() && toList ? "← Back" : "← Whole wall"),
+      before
+        .map((l, k) => [l.view.k === "mech" ? (layout().M[l.view.id]?.name ?? l.view.id) : "", from + k] as const)
+        .slice(-3)
+        .map(([name, k]) => h("button", { type: "button", class: "tr", onclick: () => backTo(k) }, name)),
+      h("span", { class: "tr y", "aria-current": "page" }, layout().M[id]!.name),
+    )
+  }
+
+  function walkThrough({ pair }: Shown, id: string): Drawn | false {
+    const D = comparedOf(P, pair)
+    const all = D ? changedIn(layout(true), D) : []
+    if (all.length === 0) return false
+    const at = all.indexOf(id)
+    const turn = (by: number) => (e: Event) => {
+      const to = all[at < 0 ? (by > 0 ? 0 : all.length - 1) : (at + by + all.length) % all.length]!
+      // Not what has the focus: Safari gives a button none when it is clicked.
+      const button = e.currentTarget as HTMLElement
+      page.at = to
+      if (to !== id) set({ view: { k: "mech", id: to } })
+      // Whoever goes through them presses the same arrow again.
+      button.focus({ preventScroll: true })
+    }
+    return h(
+      "div",
+      { class: "walk", role: "group", "aria-label": "Go through the changed notes" },
+      h(
+        "span",
+        { "aria-live": "polite" },
+        at < 0 ? some(all.length, "changed note", "changed notes") : `Changed note ${at + 1} of ${all.length}`,
+      ),
+      h("button", { type: "button", "aria-label": "Previous changed note", onclick: turn(-1) }, "←"),
+      h("button", { type: "button", "aria-label": "Next changed note", onclick: turn(1) }, "→"),
+    )
+  }
+
+  function pile({ pair, after }: Shown, { area, ids, x, y, w }: Held["piles"][number]): Drawn {
+    const D = after ? comparedOf(P, pair) : undefined
+    const isOpen = page.fan === area
+    const isDull = !!D && !ids.some((id) => D.mark[id] && D.mark[id] !== "may")
+    return h(
+      "button",
+      {
+        key: `pile ${area}`,
+        type: "button",
+        class: `pile ${paintOf(P, area)}${isDull ? " dull" : ""}${isOpen ? " y" : ""}`,
+        "data-pile": area,
+        "aria-expanded": String(isOpen),
+        style: `left:${x}px;top:${y}px;width:${w}px`,
+        onclick: () => spread(area),
+      },
+      h("span", {}, nameOf(area)),
+      h("span", {}, String(ids.length)),
+    )
+  }
+
+  // ── The small card about a note that is pointed at ────────────────────────────────────────────────────────────────
+  function tip(s: Shown, sel: string | undefined): Drawn | false {
+    const id = page.over
+    const m = id !== undefined ? s.g.M[id] : undefined
+    const b = id !== undefined ? (sel === undefined ? wall() : around(sel)).at[id] : undefined
+    if (id === undefined || !m || !b || phone() || b.k === "pile" || b.k === "sel") return false
+    const D = s.after ? comparedOf(P, s.pair) : undefined
+    const names = (all: string[]) => (all.length > 4 ? `${all.length} others` : all.map((n) => s.g.M[n]!.name).join(", ") || "nothing")
+    const part = D && D.mark[id] !== "may" ? shareOf(D, id) : undefined
+    const tag = tagOf(s, id, true)
+    const what =
+      D?.mark[id] === "may"
+        ? "Not changed itself, but relies on something that is."
+        : [
+            !m.gone && tag !== "" && `${tag}.`,
+            part !== undefined && `${part < 1 ? "Under 1%" : `${part}%`} of the change.`,
+            D?.still.includes(id) && "Its description didn’t change.",
+          ]
+            .filter(Boolean)
+            .join(" ")
+    const says = m.gone ? whereabouts(s, id) : firstSentence(m.text[0] ?? m.points[0] ?? "")
+    const gaps = hasGap(m) && !m.gone ? missing(m).reduce((n, p) => n + p.text.length + p.points.length, 0) : 0
+    return h(
+      "div",
+      { key: "tip", class: "tip", id: "tip", role: "tooltip" },
+      h("strong", { class: "name_" }, m.name),
+      h("span", { class: "note" }, `${m.gone ? tag : LITS[m.state][0]}, in ${nameOf(m.area)}`),
+      what !== "" && h("p", { class: "b" }, what),
+      says !== "" && h("p", {}, says),
+      !m.gone && h("p", {}, h("strong", {}, "Needs"), ` ${names(m.needs.filter((n) => s.g.M[n]))}`),
+      !m.gone && h("p", {}, h("strong", {}, "Relied on by"), ` ${names(s.g.rev[id]!)}`),
+      gaps > 0 && h("p", {}, gaps === 1 ? "One known gap" : `${gaps} known gaps`),
+    )
+  }
+  function placeTip() {
+    const el = one(".tip")
+    if (!el || page.over === undefined) return
+    const sel = held()
+    const spots = (sel === undefined ? wall() : around(sel)).at
+    const { W, H } = boardOf(room(), sel !== undefined)
+    const [z, x, y] = sel === undefined ? [page.z, page.x, page.y] : [1, 0, 0]
+    const seen = (b: Place) => ({ x: b.x * z + x, y: b.y * z + y, w: b.w * z, h: b.h * z })
+    const g = layout()
+    const kin =
+      sel === undefined ? [...g.M[page.over]!.needs, ...g.rev[page.over]!] : Object.keys(spots).filter((n) => spots[n]!.k !== "pile")
+    const at = tipSpot(
+      seen(spots[page.over]!),
+      kin.filter((n) => n !== page.over && spots[n]).map((n) => seen(spots[n]!)),
+      TIP,
+      el.offsetHeight,
+      W,
+      H,
+    )
+    el.style.left = `${at.x}px`
+    el.style.top = `${at.y}px`
+  }
+
+  // ── Under the wall ────────────────────────────────────────────────────────────────────────────────────────────────
+  function foot(s: Shown): Drawn {
+    const D = s.after ? comparedOf(P, s.pair) : undefined
+    const links = s.g.ids.reduce((n, id) => n + s.g.rev[id]!.length, 0)
+    const button = (words: string, onclick: () => void, more: Record<string, string> = {}) =>
+      h("button", { type: "button", onclick, ...more }, words)
+    return h(
+      "footer",
+      { class: "foot" },
+      D ? legend(D) : key(s),
+      h(
+        "div",
+        { class: "ctl" },
+        links > 0 &&
+          button(`${page.web ? "Hide the" : "Show all"} ${some(links, "link", "links")}`, () => ((page.web = !page.web), draw()), {
+            class: page.web ? "y" : "",
+          }),
+        button("−", () => zoom(1 / 1.3), { "aria-label": "Zoom out" }),
+        button(`${Math.round(page.z * 100)}%`, fit(1), {
+          class: "now",
+          "aria-label": `Zoomed to ${Math.round(page.z * 100)}%. Back to normal size`,
+        }),
+        button("+", () => zoom(1.3), { "aria-label": "Zoom in" }),
+        button("Fit", () => fit(fitting())()),
+      ),
+    )
+  }
+
+  function legend(D: NonNullable<ReturnType<typeof comparedOf>>): Drawn {
+    const says = (kid: (Drawn | false)[], words: string) => h("span", { class: "lgi" }, kid, words)
+    return h(
+      "div",
+      { class: "legend" },
+      D.still.length > 0 &&
+        h(
+          "span",
+          { class: "lgi" },
+          h("span", { class: "sk", "aria-hidden": "true" }, "!"),
+          h("strong", {}, "Code changed, description didn’t"),
+        ),
+      Object.keys(D.size).length > 0 &&
+        says(
+          [h("span", { class: "pc", "aria-hidden": "true" }, "4%"), h("span", { class: "pc big", "aria-hidden": "true" }, "16%")],
+          `Share of the change, blue from ${MUCH_}%`,
+        ),
+      Object.values(D.mark).includes("may") && says([h("span", { class: "sw may_", "aria-hidden": "true" })], "Might be affected"),
+      says([h("span", { class: "sw not_", "aria-hidden": "true" })], "Not touched"),
+    )
+  }
+
+  function key({ g, pair }: Shown): Drawn {
     const D = comparedOf(P, pair)
     const count = (lit: Lit) => {
       if (!D) return String(inState(g, lit).length)
@@ -314,11 +968,10 @@ export function start() {
     }
     return h(
       "div",
-      { class: "key", role: "toolbar", "aria-label": "Light up mechanics by state", onkeydown: move },
+      { class: "key", role: "toolbar", "aria-label": "Keep the colour only on notes in one state", onkeydown: move },
       (Object.keys(LITS) as Lit[]).map((lit) => {
         const on = page.lit === lit
-        const toggle = () =>
-          start_(on ? { view: { k: page.pair ? "cmp" : "next" }, onMap: page.onMap } : { lit, view: { k: "results" }, onMap: page.onMap })
+        const toggle = () => start_(on ? { view: { k: page.pair ? "cmp" : "wall" } } : { lit, view: { k: "results" } })
         return h(
           "button",
           {
@@ -337,264 +990,110 @@ export function start() {
     )
   }
 
-  function map(s: Shown): Drawn {
-    const { P, g, pair, after } = s
-    const D = comparedOf(P, pair)
-    const legend = !!D && [
-      D.still.length > 0 &&
-        h(
-          "span",
-          { class: "lgi" },
-          h("span", { class: "sk", "aria-hidden": "true" }, "!"),
-          h("strong", {}, "Code changed, description didn’t"),
-        ),
-      ...(
-        [
-          [
-            "big",
-            D.stated.some((t) => t.how !== "words") || D.appeared.length > 0 || Object.keys(D.flipped).length > 0
-              ? "New state, or at least 10% of the changed lines"
-              : "At least 10% of the changed lines",
-          ],
-          ["small", "Under 10%"],
-          ["may", "Might be affected"],
-        ] as const
-      ).map(([mark, words]) => h("span", { class: "lgi" }, h("span", { class: `sw ${mark}`, "aria-hidden": "true" }), words)),
-    ]
-    const rule = h("span", { class: "rule", "aria-hidden": "true" })
-    return h(
-      "main",
-      { class: "pane" },
-      h(
-        "div",
-        { class: "strip" },
-        h(
-          "div",
-          { class: `axis${D && after ? " hid" : ""}`, style: `min-width:${g.wide * 104 - 14}px;max-width:${g.wide * 236 - 14}px` },
-          h("span", {}, "Needs nothing"),
-          rule,
-          h("span", {}, "What a mechanic needs is always to its left"),
-          rule,
-          h("span", {}, "Builds on the most"),
-        ),
-        !!legend && h("div", { class: `axis lg${after ? "" : " hid"}` }, legend),
-      ),
-      h(
-        "div",
-        {
-          class: "grid",
-          role: "group",
-          "aria-label": "The map. Move between mechanics with the arrow keys",
-          onkeydown: arrows,
-          style: `min-width:${NAMES + g.wide * 104}px;max-width:${NAMES + g.wide * 236}px`,
-        },
-        h("svg", { class: "lines", "aria-hidden": "true" }, h("path", {})),
-        rows(s),
-      ),
-    )
-  }
-
-  function rows(s: Shown): Drawn[] {
-    const { P, g, pair, after, lit } = s
-    const D = comparedOf(P, pair)
-    const c = changeOf(P, pair)
-    const on = !!D && after
-    const found = page.view.k === "results" ? new Set(lit ? inState(g, lit) : search(P, g, page.q).ids) : undefined
-    const chosen = page.view.k === "mech" && g.M[page.view.id] ? page.view.id : undefined
-    const near = new Set(chosen ? [...g.M[chosen]!.needs, ...g.rev[chosen]!] : [])
-    const linked = new Set(chosen ? [...reach(chosen, (n) => g.M[n]?.needs ?? []), ...reach(chosen, (n) => g.rev[n] ?? [])] : [])
-    const numbers = new Map(
-      page.view.k === "next" && !D ? P.roadmap.flatMap((r) => (r.id !== undefined ? [[r.id, r.number] as const] : [])) : [],
-    )
-    const inOrder = Object.keys(P.areas).flatMap((a) => g.ids.filter((id) => g.M[id]!.area === a))
-    const stop = chosen ?? (page.at !== undefined && g.M[page.at] ? page.at : inOrder[0])
-    const past = !!pair && !("since" in pair && after) && !c
-    const wrong = new Set(past ? [] : P.problems.map((p) => p.id).filter((id) => !(c && on && D.stated.some((t) => t.id === id))))
-
-    const tile = (id: string): Drawn => {
-      const m = g.M[id]!
-      const mark = on ? D.mark[id] : undefined
-      const stated = on ? D.stated.find((t) => t.id === id) : undefined
-      const quiet = chosen ? id !== chosen && !linked.has(id) : found && found.size > 0 ? !found.has(id) : on ? !mark : false
-      const still = on && !m.gone && !quiet && D.still.includes(id)
-      const number = numbers.get(id)
-      const edges = near.has(id) || (found?.has(id) && (!lit || m.state === "cut"))
-      // A tile that isn't there keeps the room its marks take, or its name could need a line less and move the others.
-      const look = m.gone
-        ? `none${hasGap(m) ? " r-gap" : ""}${m.state === "idea" ? " r-idea" : ""}`
-        : [swatchOf(m), quiet ? "q" : id === chosen ? "sel" : [mark, edges && "near"].filter(Boolean).join(" ")].join(" ")
-      const told =
-        !!D &&
-        (D.stated.some((t) => t.id === id && !(t.how === "words" && !t.edited!.includes("text"))) ||
-          D.appeared.includes(id) ||
-          !!D.flipped[id] ||
-          D.plans.includes(id))
-      const tag = m.gone
-        ? m.gone === "out"
-          ? "Removed"
-          : "Not there yet"
-        : stated?.how === "added"
-          ? "Added"
-          : stated?.how === "state"
-            ? `${LITS[stated.was!][0]} → ${LITS[m.state][0]}`
-            : stated?.edited?.includes("text")
-              ? "Text rewritten"
-              : on && D.appeared.includes(id)
-                ? "New"
-                : on && D.flipped[id]
-                  ? `Switched ${D.flipped[id]}`
-                  : on && D.plans.includes(id)
-                    ? "Plan edited"
-                    : told
-                      ? "\u00a0"
-                      : "" // The same height in Before as in After.
-      const says = [
-        m.name,
-        m.gone ? tag.toLowerCase() : LITS[m.state][0],
-        !m.gone && tag.trim().toLowerCase(),
-        !m.gone && hasGap(m) && "has known gaps",
-        number !== undefined && `number ${number} on the roadmap`,
-        mark === "may"
-          ? "might be affected"
-          : mark && D!.size[id] && `its code is ${percent(share(D!.size[id].share, D!.lines))} of the change`,
-        still && "its description didn’t change",
-        wrong.has(id) && "disagrees with the code",
-        near.has(id) && `${g.M[chosen!]!.needs.includes(id) ? "needed by" : "relies on"} ${g.M[chosen!]!.name}`,
-      ]
-      return h(
-        "button",
-        {
-          key: id,
-          type: "button",
-          class: `t ${look}${wrong.has(id) ? " bad" : ""}${number !== undefined ? " n" : ""}`,
-          "data-id": id,
-          tabindex: id === stop ? "0" : "-1",
-          "aria-label": says.filter(Boolean).join(", "),
-          "aria-pressed": String(id === chosen),
-          onclick: () => follow({ mech: id }),
-        },
-        number !== undefined && h("span", { class: "num" }, String(number)),
-        still && h("span", { class: "sk", "aria-hidden": "true" }, "!"),
-        h("span", { class: "nm" }, m.name),
-        tag !== "" && h("span", { class: "tg" }, tag),
-      )
-    }
-
-    const columns = `grid-template-columns:${NAMES}px ${g.widths.map((w) => `minmax(0,${w + 3}fr)`).join(" ")}`
-    return Object.entries(P.areas).map(([area, name]) => {
-      const all = g.ids.filter((id) => g.M[id]!.area === area)
-      const there = all.filter((id) => !g.M[id]!.gone)
-      const undone = there.filter((id) => !["live", "cut"].includes(g.M[id]!.state)).length
-      const gaps = there.filter((id) => hasGap(g.M[id]!)).length
-      const sum =
-        there.length === 0
-          ? "Nothing here yet"
-          : [undone > 0 && `${undone} not live`, gaps > 0 && `${gaps} with gaps`].filter(Boolean).join(", ") || "All live"
-      return h(
-        "section",
-        { key: area, class: "row", "aria-label": name, style: columns },
-        h("div", { class: "area" }, h("h2", {}, name), h("p", { class: there.length === 0 ? "nil" : "" }, sum)),
-        Array.from({ length: g.wide }, (_, k) => all.filter((id) => g.depth[id] === k)).map((ids) =>
-          h("div", { class: `cell${ids.length > 0 ? "" : " none"}` }, ids.map(tile)),
-        ),
-      )
-    })
-  }
-
-  /** The nearest tile in an arrow's direction; one straight ahead before one off to the side. */
-  function arrows(e: KeyboardEvent) {
-    const step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, [number, number]>)[
-      e.key
-    ]
-    const from = (e.target as HTMLElement).closest<HTMLElement>("[data-id]")
-    if (!step || !from) return
-    e.preventDefault()
-    const a = spot(from.dataset["id"]!)!
-    let best: { id: string; far: number } | undefined
-    for (const id of layout().ids) {
-      const b = spot(id)
-      if (!b || id === from.dataset["id"]) continue
-      const [dx, dy] = [b.left - a.left, b.middle - a.middle]
-      const along = dx * step[0] + dy * step[1]
-      const far = along + (Math.abs(dx * step[1]) + Math.abs(dy * step[0])) * 3
-      if (along > 4 && (!best || far < best.far)) best = { id, far }
-    }
-    if (!best) return
-    page.at = best.id
-    draw()
-    tileOf(best.id)!.focus()
-  }
-
-  function panel(s: Shown): Drawn {
+  // ── The lists, and the words on a card ────────────────────────────────────────────────────────────────────────────
+  function list(s: Shown): Drawn {
     const p = panelOf(s, page.view)
-    const { k } = page.view
-    const deep = k === "mech" || k === "wrong" || k === "check" || (k === "cmp" && (page.past.length > 0 || !!changeOf(s.P, s.pair)))
+    const isDeep = page.past.some((l) => l.view.k !== "wall")
+    const ring = (e: Event) => {
+      const id = (e.target as Element).closest<HTMLElement>("[data-m]")?.dataset["m"]
+      if (id === page.ring) return
+      page.ring = id
+      draw()
+    }
     return h(
       "aside",
-      { class: "panel", "aria-label": "Details" },
+      {
+        class: "panel",
+        "aria-label": "The list beside the wall",
+        onmouseover: ring,
+        onmouseleave: () => {
+          page.ring = undefined
+          draw()
+        },
+      },
       h(
         "div",
-        { class: "tabs" },
-        deep && h("button", { type: "button", onclick: back }, "← Back"),
-        tabs(s).map(([name, on, to]) =>
-          h(
-            "button",
-            {
-              type: "button",
-              class: `desk${on && !(k === "cmp" && name !== "Compare") ? " y" : ""}`,
-              "aria-current": on ? "page" : undefined,
-              onclick: () => start_(to),
-            },
-            name,
-          ),
-        ),
+        { class: "acts" },
+        h("span", {}, isDeep && h("button", { type: "button", onclick: back }, "← Back")),
+        h("button", { type: "button", onclick: shut }, "Close"),
       ),
-      h(
-        "div",
-        { "aria-live": page.onMap && innerWidth <= PHONE ? "off" : "polite" },
-        h("h2", { id: "head", tabindex: "-1" }, p.title),
-        !!p.meta &&
-          h("p", { class: "meta" }, !!p.swatch && h("span", { class: `sw ${p.swatch}`, "aria-hidden": "true" }), h("span", {}, p.meta)),
-      ),
+      h("div", { "aria-live": "polite" }, title(p, true)),
       h("div", { class: "groups" }, p.groups.map(group)),
     )
   }
+  const title = (p: Panel, isShown_: boolean): Drawn[] => [
+    h("h2", { id: isShown_ ? "head" : undefined, tabindex: "-1" }, p.title),
+    ...(p.meta
+      ? [h("p", { class: "meta" }, !!p.swatch && h("span", { class: `sw ${p.swatch}`, "aria-hidden": "true" }), h("span", {}, p.meta))]
+      : []),
+  ]
 
   const bit = (b: Bit): Drawn =>
     "x" in b
-      ? h("span", { class: [b.bold && "b", b.code && "c", b.hit && "hit"].filter(Boolean).join(" ") || undefined }, b.x)
+      ? h(b.is ?? "span", { class: [b.bold && "b", b.code && "c", b.hit && "hit"].filter(Boolean).join(" ") || undefined }, b.x)
       : "go" in b
         ? h("button", { type: "button", class: "lk", onclick: () => follow(b.go) }, b.k)
         : h("a", { href: b.href, target: "_blank", rel: "noreferrer" }, b.k)
 
-  const group = (g: Group): Drawn =>
-    h(
+  const group = (g: Group): Drawn => {
+    const isOpen = !g.fold || page.fold === g.fold
+    const heading = h(g.is ?? "span", {}, g.title ?? "")
+    const fold = () => {
+      page.fold = isOpen ? undefined : g.fold
+      draw()
+    }
+    return h(
       "section",
-      { class: ["g", g.half && "half", g.look && `g-${g.look}`].filter(Boolean).join(" ") },
-      !!g.title && h("h3", {}, !!g.swatch && h("span", { class: `sw ${g.swatch}`, "aria-hidden": "true" }), h("span", {}, g.title)),
-      g.text?.map((t) => h("p", {}, t.map(bit))),
-      !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
-      !!g.points?.length &&
+      { class: ["g", g.look && `g-${g.look}`, g.fold && "g-fold"].filter(Boolean).join(" ") },
+      !!g.title && !g.fold && h("h3", {}, heading),
+      !!g.fold &&
         h(
-          "ul",
-          { class: "dots" },
-          g.points.map((t) => h("li", {}, t.map(bit))),
-        ),
-      !!g.rows?.length &&
-        h(
-          "ul",
+          "h3",
           {},
-          g.rows.map((r) => h("li", {}, row(r))),
+          h(
+            "button",
+            { type: "button", class: "fold", "aria-expanded": String(isOpen), onclick: fold },
+            h("svg", { "aria-hidden": "true", width: 12, height: 12, viewBox: "0 0 12 12" }, h("path", { d: "M4 1.5 8.5 6 4 10.5" })),
+            heading,
+          ),
         ),
-      !!g.quote && h("p", { class: "quote" }, g.quote.map(bit)),
-      !!g.more && h("button", { type: "button", class: "lk more", onclick: () => follow(g.more!.go) }, g.more.words),
-      !!g.end && h("p", { class: "end" }, g.end),
+      isOpen && [
+        g.text?.map((t) => h("p", {}, t.map(bit))),
+        !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
+        !!g.points?.length &&
+          h(
+            "ul",
+            { class: "dots" },
+            g.points.map((t) => h("li", {}, t.map(bit))),
+          ),
+        !!g.rows?.length &&
+          h(
+            "ul",
+            {},
+            g.rows.map((r) =>
+              h(
+                "li",
+                {},
+                row(r),
+                r.quote?.map((q) => h("p", { class: "quote" }, q.map(bit))),
+              ),
+            ),
+          ),
+        !!g.quote && h("p", { class: "quote" }, g.quote.map(bit)),
+        !!g.more && h("button", { type: "button", class: "lk more", onclick: () => follow(g.more!.go) }, g.more.words),
+        !!g.end && h("p", { class: "end" }, g.end),
+      ],
     )
+  }
 
   const row = (r: Row): Drawn =>
     h(
       r.go ? "button" : "div",
-      { class: `r${r.go ? "" : " still"}`, ...(r.go ? { type: "button", onclick: () => follow(r.go!) } : {}) },
+      {
+        class: `r${r.go ? "" : " still"}`,
+        ...(r.go ? { type: "button", onclick: () => follow(r.go!) } : {}),
+        "data-m": r.go && "mech" in r.go ? r.go.mech : undefined,
+      },
       !!r.num && h("strong", { class: "no" }, r.num),
       !!r.swatch && h("span", { class: `sw ${r.swatch}`, "aria-hidden": "true" }),
       h(
@@ -619,30 +1118,34 @@ export function start() {
     )
 
   draw()
-  intoView()
-  new ResizeObserver(connect).observe(one(".grid"))
-  addEventListener("resize", draw)
+  app.addEventListener("focusin", onFocus)
+  app.addEventListener("focusout", onFocus)
+  document.addEventListener("keydown", onKey)
+  addEventListener("pointermove", onMove)
+  addEventListener("pointerup", onRelease)
+  addEventListener("pointercancel", onRelease)
+  addEventListener("resize", () => app.isConnected && draw())
   document.fonts.ready.then(draw, () => {})
 }
 
-/** The words above the map: what is shown, and how fresh it is. */
+/** The words above the wall: what is shown, and how fresh it is. */
 export function headline(P: Overview, pair: Pair | undefined, after: boolean, now = Date.now()): [string, string] {
   const c = changeOf(P, pair)
   const step = stepOf(P, pair)
   if (c && after)
     return [
       `With #${c.number}, which isn’t in the game.`,
-      c.on.length > 0 ? "In blue, what it adds to those it builds on." : "In blue, what it changes.",
+      c.on.length > 0 ? "In colour, what it adds to those it builds on." : "In colour, what it changes.",
     ]
   if (c && c.on.length > 0) return [`With ${c.on.map((n) => `#${n}`).join(" and ")}, which it builds on.`, ""]
   if (step)
     return [
       `The game on ${day(step.at)}, ${after ? "after" : "before"} ${step.number !== undefined ? `#${step.number}` : "this"} went in.`,
-      after ? "In blue, what it changed." : step.compared.told ? "" : "The states shown are mostly today’s.",
+      after ? "In colour, what it changed." : step.compared.told ? "" : "The states shown are mostly today’s.",
     ]
   if (pair && "since" in pair && !after)
     return [`The game on ${day(P.since!.at)}.`, P.since!.compared.told ? "" : "The states shown are mostly today’s."]
-  if (pair && after) return ["The game as it is now.", `In blue, what changed since ${day(P.since!.at)}.`]
+  if (pair && after) return ["The game as it is now.", `In colour, what changed since ${day(P.since!.at)}.`]
   const old = Math.floor((now - Date.parse(P.made)) / DAY)
   const read =
     P.stale !== undefined
@@ -675,7 +1178,7 @@ export function sidesOf(P: Overview, pair: Pair): [small: string, name: string][
 
 /** Where the page opens, from the end of its address, so that a reload and a bookmark keep their place. */
 export function opening(P: Overview, hash: string): Look {
-  const at: Look = { view: { k: "next" }, after: true, q: "", onMap: true }
+  const at: Look = { view: { k: "wall" }, after: true, q: "" }
   const words = new URLSearchParams(hash.replace(/^#/, ""))
   const change = Number(words.get("change"))
   const step = words.get("step") ?? ""
@@ -688,10 +1191,10 @@ export function opening(P: Overview, hash: string): Look {
         : undefined
   const id = words.get("mechanic")
   const view = words.get("view")
-  if (pair) Object.assign(at, { pair, view: { k: "cmp" }, onMap: false })
-  if (id !== null && layOut(P, 0, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id }, onMap: false }
-  if (words.get("find")) return { ...at, q: words.get("find")!, view: { k: "results" }, onMap: false }
-  if (view === "changes" || view === "check") return { ...at, view: { k: view }, onMap: false }
+  if (pair) Object.assign(at, { pair, view: { k: "cmp" } })
+  if (id !== null && layOut(P, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id } }
+  if (words.get("find")) return { ...at, q: words.get("find")!, view: { k: "results" } }
+  if (view === "next" || view === "changes" || view === "check" || (view === "wall" && pair)) return { ...at, view: { k: view } }
   return at
 }
 export function hashOf(at: Look): string {
@@ -701,7 +1204,7 @@ export function hashOf(at: Look): string {
   if (at.pair && "since" in at.pair) words.set("since", "")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)
   if (at.view.k === "results" && at.q) words.set("find", at.q)
-  if (at.view.k === "changes" || at.view.k === "check") words.set("view", at.view.k)
+  if (["next", "changes", "check"].includes(at.view.k) || (at.view.k === "wall" && at.pair)) words.set("view", at.view.k)
   const all = words.toString()
   return all === "" ? "" : `#${all}`
 }
