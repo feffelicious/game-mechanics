@@ -401,7 +401,7 @@ describe("the lists and the card", () => {
     const agreed = show({ k: "cmp" }, { change: 22 })
     expect(agreed[0]).toBe("Agreed 12 February: the draft for 1 comment")
     expect(agreed).toContain("# Goes in when it is built")
-    expect(agreed.join()).not.toMatch(/Agree to|Leave this out|you can agree/)
+    expect(agreed.join()).not.toMatch(/Agree to|Leave this out|What to do next/)
   })
 
   it("leave a change without the section as it was", () => {
