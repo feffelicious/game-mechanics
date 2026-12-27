@@ -230,33 +230,60 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
   const rows: RoadmapRow[] = []
   const todo: Section[] = []
   // Entries are told from other lists by their numbers, so this reads the lines and not `sectionsOf`.
-  let entry: { number: number; words: string } | undefined
+  let entry: { number: number; part: number; words: string } | undefined
+  let lastNum: number | undefined
+  let part = 0
+  let sawBreak = false
+  let fenced = false
   const close = () => {
     if (!entry) return
-    const { number, words } = entry
+    const { number, part: listPart, words } = entry
     entry = undefined
+    const partField = listPart > 0 ? { list: listPart } : {}
     const links = [...words.matchAll(LINK)].filter((l) => l[2]!.startsWith("#") && ids.has(l[2]!.slice(1)))
     if (links.length === 0) {
       const bold = /^\*\*(.+?)\*\*\s*(.*)$/.exec(words)
-      rows.push({ number, title: (bold ? bold[1]! : words).replace(LINK, "$1").replace(/\.$/, ""), note: bold ? sentence(bold[2]!) : "" })
+      rows.push({
+        number,
+        ...partField,
+        title: (bold ? bold[1]! : words).replace(LINK, "$1").replace(/\.$/, ""),
+        note: bold ? sentence(bold[2]!) : "",
+      })
       return
     }
     // The first row says what the entry says beside its first name; later names stand there too, so they need no note.
     const before = sentence(words.slice(0, links[0]!.index))
     const after = sentence(words.slice(links[0]!.index + links[0]![0].length))
-    links.forEach((l, i) => rows.push({ number, id: l[2]!.slice(1), note: i > 0 ? "" : before !== "" ? before : after }))
+    links.forEach((l, i) => rows.push({ number, ...partField, id: l[2]!.slice(1), note: i > 0 ? "" : before !== "" ? before : after }))
   }
   let list: Section | undefined
   let lead = ""
   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      close()
+      list = undefined
+      fenced = !fenced
+      if (lastNum !== undefined) sawBreak = true
+      continue
+    }
+    if (fenced) continue
     const numbered = /^(\d+)[.)]\s+(.+)$/.exec(line)
     const item = /^[-*+]\s+(.+)$/.exec(line)
     if (numbered) {
       close()
       list = undefined
-      entry = { number: Number(numbered[1]), words: numbered[2]!.trim() }
+      const parsed = Number(numbered[1])
+      if (lastNum !== undefined && sawBreak && parsed === 1) {
+        part++
+        lastNum = undefined
+      }
+      sawBreak = false
+      const number = lastNum === undefined ? parsed : Math.max(lastNum + 1, parsed)
+      lastNum = number
+      entry = { number, part, words: numbered[2]!.trim() }
     } else if (item) {
       close()
+      if (lastNum !== undefined) sawBreak = true
       if (!list) todo.push((list = { title: sentence(lead).replace(/\.$/, ""), text: [], points: [] }))
       list.points.push(item[1]!.trim())
     } else if (line.trim() === "") {
@@ -265,7 +292,10 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
       list = undefined
     } else if (entry) entry.words += ` ${line.trim()}`
     else if (list) list.points[list.points.length - 1] += ` ${line.trim()}`
-    else lead = /^#/.test(line) ? "" : `${lead} ${line.trim()}`.trim()
+    else {
+      if (lastNum !== undefined && !/^(?: {2,}|\t)/.test(line)) sawBreak = true
+      lead = /^#/.test(line) ? "" : `${lead} ${line.trim()}`.trim()
+    }
     if (line.trim() === "" && !list && /[.!?]$/.test(lead)) lead = ""
   }
   close()

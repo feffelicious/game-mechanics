@@ -151,7 +151,17 @@ export type Change = {
   compared: Compared<Mech, PlanDoc>
 }
 
-export type RoadmapRow = { number: number; id?: string; title?: string; note: string }
+/** What is on the disk right now compared with the main branch, when running locally. */
+export type LocalView = {
+  branch: string
+  dirty: boolean
+  /** Number of changed files (tracked + untracked) relative to main. */
+  changedFiles: number
+  problems: { id?: string; file: string; say: string }[]
+  compared: Compared
+}
+
+export type RoadmapRow = { number: number; list?: number; id?: string; title?: string; note: string }
 
 export type Overview = {
   title: string
@@ -160,6 +170,8 @@ export type Overview = {
   /** When this was collected, and the main branch then. */
   made: string
   main: { name: string; commit: string; at: string }
+  /** Whether the wall currently reflects the working tree on disk rather than a git commit. */
+  source?: "main" | "local"
   /** Why it may be older than it looks: the server could not be asked. */
   stale?: string
   /** What a path goes after to be opened, and the repository's page when it has one. */
@@ -174,6 +186,8 @@ export type Overview = {
   /** Parsed plan documents by repo-relative path, for inline reading and diffing. */
   plans?: Record<string, PlanDoc>
   roadmap: RoadmapRow[]
+  /** SHA-256 of the roadmap file (LF-normalized), used to reject stale reorder edits. */
+  roadmapHash?: string
   todo: Section[]
   problems: { id?: string; file: string; say: string }[]
   /** What the check compares with the code: the config's words for what must have one owner. */
@@ -186,6 +200,8 @@ export type Overview = {
   changesMissing?: string
   /** Everything that went in since the last look, or in the last week when there was none. */
   since?: { id: string; at: string; looked: boolean; count: number; compared: Compared<Mech, PlanDoc> }
+  /** The local working tree compared against main, when collected locally. */
+  local?: LocalView
   /** The same, one by one, newest first. The oldest are left out when there are very many. */
   steps: Step[]
   /** Deduplicated mechanic snapshots referenced by index from `steps`. */

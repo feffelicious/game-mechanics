@@ -2,6 +2,7 @@
 import type { Answer, Change, Overview } from "../overview/types.ts"
 import { side } from "./map.ts"
 import {
+  canEditLocal,
   changeOf,
   comparedOf,
   groups,
@@ -553,14 +554,24 @@ function cardPanel(s: Shown, id: string): Panel {
       said: sent.map((r) => saidBy(s, r, about(r))),
     },
   )
-  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own] }
+  const localEdit: Group | false = canEditLocal(s)
+    ? {
+        look: "own",
+        acts: [
+          g.M[id]!.agreed !== undefined
+            ? { words: "Clear agreed", deed: { do: "setAgreed", id, date: null } }
+            : { words: "Mark agreed today", deed: { do: "setAgreed", id, date: "today" } },
+        ],
+      }
+    : false
+  if (!c?.answers || !s.after) return { ...p, groups: [...p.groups, ...own, ...(localEdit ? [localEdit] : [])] }
 
   const byMe = answeredBy(c, talk.remarks)
   const all = c.answers.comments.map((a, i) => ({ a, whose: byMe.has(i) ? "You wrote" : "The comment" }))
   // On the note itself, or on no note at all: its words belong here. Else only which note they are on.
   const direct = all.filter(({ a }) => a.note === id || (a.note === undefined && a.changed.includes(id)))
   const because = all.filter(({ a }) => a.note !== undefined && a.note !== id && a.changed.includes(id) && g.M[a.note])
-  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own] }
+  if (direct.length + because.length === 0) return { ...p, groups: [...p.groups, ...own, ...(localEdit ? [localEdit] : [])] }
   const answer = ({ a }: (typeof all)[number]): Group[] =>
     groups(
       a.text.length + a.points.length > 0 && {
