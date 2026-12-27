@@ -87,6 +87,22 @@ export type Compared = {
 /** What went into the main branch in one go. */
 export type Step = { id: string; at: string; title: string; number?: number; compared: Compared }
 
+/** One of the owner's comments, as the agent answers it in the description of its draft. */
+export type Answer = {
+  /** The mechanic it is about. Without one it is a new idea, or `title` has the words that name no mechanic. */
+  note?: string
+  title: string
+  /** The owner's words, as the agent quotes them. */
+  said: string
+  text: string[]
+  points: string[]
+  /** The mechanics the agent says it changed because of it. */
+  changed: string[]
+  ask?: { words: string; options: string[] }
+}
+/** What a draft answers. `agreed` is the day the owner agreed to it, and `text` what belongs to no comment. */
+export type Answers = { agreed?: string; text: string[]; comments: Answer[] }
+
 export type Change = {
   number: number
   title: string
@@ -101,6 +117,8 @@ export type Change = {
    */
   notice: "now" | "later" | "unsaid" | "none"
   says?: Section
+  /** Only a draft that answers comments has it. */
+  answers?: Answers
   /** What the check would find wrong if it went in, and doesn't find now. */
   breaks: string[]
   /** Files where it conflicts with the main branch, and with other open changes. */
@@ -117,6 +135,8 @@ export type RoadmapRow = { number: number; id?: string; title?: string; note: st
 
 export type Overview = {
   title: string
+  /** Tells this project from every other, so that the browser keeps the comments on each apart. */
+  project: string
   /** When this was collected, and the main branch then. */
   made: string
   main: { name: string; commit: string; at: string }

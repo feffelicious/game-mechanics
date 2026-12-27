@@ -32,6 +32,11 @@ const CLIMB = mechanic(
   "area: moves\nstate: off\nagreed: 2026-01-31\ndepends_on: [jump]\nplans: [1-climb.md]\ncode: [src/climb.gd]\nowns:\n  abilities: [CLIMB]\n  flags: [climbing]",
   "Hold on to walls.\n\nDesign: [climbing](../design.md#climb).\n\n## What is left\n\n- Try it with a controller. See [the plan](../plans/1-climb.md).",
 )
+const RUN = mechanic(
+  "Run and skid",
+  "area: moves\nstate: live\ncode: [src/player.gd]",
+  "Hold the button to run. Turn at full speed and you skid.\n\n## Known gaps\n\n- The skid is silent.",
+)
 const SPIKES = mechanic(
   "Foes with spikes",
   "area: foes\nstate: live\ndepends_on: [stomp]\ncode: [src/foe.gd]",
@@ -44,6 +49,8 @@ export type Hopper = {
   ask: (more?: Partial<Asked>) => ReturnType<typeof collect>
   commits: string[]
   pulls: Pull[]
+  /** Open changes that answer comments: not among `pulls`, since most tests are about the others. */
+  drafts: Pull[]
   end: () => void
 }
 
@@ -116,11 +123,7 @@ export function hopper(): Hopper {
       "area: moves\nstate: live\ncode: [src/player.gd]\nowns:\n  abilities: [JUMP]\n  flags: [double_jump]",
       "You can jump, **twice**.",
     ),
-    "docs/mechanics/run.md": mechanic(
-      "Run and skid",
-      "area: moves\nstate: live\ncode: [src/player.gd]",
-      "Hold the button to run. Turn at full speed and you skid.\n\n## Known gaps\n\n- The skid is silent.",
-    ),
+    "docs/mechanics/run.md": RUN,
     "docs/mechanics/climb.md": CLIMB,
     "docs/mechanics/stomp.md": mechanic(
       "Stomp",
@@ -194,6 +197,78 @@ export function hopper(): Hopper {
     }),
     pull(18, "main", "A better plan", "", { "docs/plans/1-climb.md": "# Climb\n\nSlower.\n" }),
   ]
+  const drafts = [
+    pull(
+      21,
+      "main",
+      "A skid you can hear, and ice that melts",
+      `The owner’s comments, as a draft. Nothing is built.
+
+## Answers to comments
+
+### Run and skid (\`run\`)
+
+> The skid is boring.
+> I want to hear it, and to see where I skidded.
+
+A skid now screeches and leaves a mark. The mark needs ground that remembers, so I linked it to [Moving platforms](docs/mechanics/platforms.md).
+
+#15 already changes how foes turn. It is not in the way.
+
+Changed: \`run\`, \`platforms\`
+
+Question: Should the marks stay until the level ends?
+- Yes, all of them
+- No, they fade
+
+### A new idea
+
+> Ice that melts when you stand on it.
+
+Added as an idea of its own. Ice stays as it is.
+
+Changed: \`melt\`
+
+### Wall climb (\`climb\`)
+
+> Turn it on for everyone!
+
+I changed nothing. It is number 2 on the roadmap, and only a test with a controller is left.
+
+Changed: nothing
+`,
+      {
+        "docs/mechanics/run.md": RUN.replace("state: live", "state: live\ndepends_on: [platforms]")
+          .replace("and you skid.", "and you skid, with a screech and a mark on the ground.")
+          .replace("\n\n## Known gaps\n\n- The skid is silent.", ""),
+        "docs/mechanics/platforms.md": mechanic(
+          "Moving platforms",
+          "area: levels\nstate: live\ndepends_on: [jump]\ncode: [src/level.gd]",
+          "Some ground moves, and carries you with it. Skid marks move along.",
+        ),
+        "docs/mechanics/melt.md": mechanic(
+          "Melting ice",
+          "area: levels\nstate: idea\ndepends_on: [ice]",
+          "It melts while you stand on it.",
+        ),
+      },
+      { draft: true },
+    ),
+    pull(
+      22,
+      "main",
+      "Stomping, in other words",
+      "## Answers to comments\n\nAgreed: 2026-02-12\n\n### Stomp (`stomp`)\n\n> Say how high you bounce.\n\nDone.\n\nChanged: `stomp`\n",
+      {
+        "docs/mechanics/stomp.md": mechanic(
+          "Stomp",
+          "area: foes\nstate: live\ndepends_on: [jump]\ncode: [src/foe.gd]",
+          "Land on a foe to flatten it, and bounce as high as you fell.",
+        ),
+      },
+      { draft: true },
+    ),
+  ]
   git("checkout", "-q", "main")
 
   const repo = new Repo(root)
@@ -201,6 +276,7 @@ export function hopper(): Hopper {
     root,
     repo,
     pulls,
+    drafts,
     commits: [first, second, third, now],
     ask: (more = {}) =>
       collect({

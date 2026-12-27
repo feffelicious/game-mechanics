@@ -8,7 +8,12 @@
   a script named `prepare` or `build`: npm would then install the development packages in every project that uses this.
 - **The page is one script.** `src/overview/html.ts` takes the types and imports out of `src/page/*.ts` and puts the files
   after each other, so a top-level name may be used only once among them.
-- **It only reads.** The map writes its page inside `.git` and nothing else, and the page fetches nothing.
+- **It only reads.** The map writes its page inside `.git` and nothing else, and the page fetches nothing. All that the page
+  keeps is the owner's comments, in the browser's storage under a key for the project (`src/page/talk.ts`). It has to work
+  when the browser refuses that. What it sends is a text that the owner copies.
+- **Two files share the format of a draft's answers.** `src/page/talk.ts` teaches it to an agent and `src/overview/answers.ts`
+  reads it, as does the README under "In every change". Drafts that are open were written after the older text, so keep
+  reading what was read before. Anyone can write a description: show it as text, and let no link in it do more than open.
 - **It runs on Windows too,** where git writes some things differently.
 
 `npm run check` runs the typecheck and the tests. After a change to the page, look at it in a browser, wide, narrow and with

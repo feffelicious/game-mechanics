@@ -3,7 +3,7 @@ import type { Mech, Overview, Size } from "../overview/types.ts"
 import type { State } from "../types.ts"
 
 /** What a click leads to. */
-export type Go = { mech: string } | { change: number } | { step: string } | { all: true } | { clean: boolean }
+export type Go = { mech: string } | { change: number } | { step: string } | { all: true } | { clean: boolean } | { talk: true }
 /** A piece of a sentence: words, or a link to something here or outside. `is`: only in the old text, or only in the new. */
 export type Bit =
   { x: string; bold?: boolean; code?: boolean; hit?: boolean; is?: "del" | "ins" } | { k: string; go: Go } | { k: string; href: string }
@@ -79,6 +79,8 @@ export const planName = (path: string) => {
   return m ? `Plan ${m[1]}: ${m[2]!.replace(/-/g, " ")}` : file
 }
 export const outside = (P: Overview, to: string) => (/^[a-z][a-z+.-]*:/i.test(to) ? to : P.links + to)
+/** Anyone can write a description, and an address of another kind than these could do something when it is pressed. */
+const isSafe = (to: string) => !/^[a-z][a-z0-9+.-]*:/i.test(to) || /^(https?|mailto):/i.test(to)
 
 /** How much of a mechanic's code changed, and whether that code is its own. */
 export const inWords = (s: Size) =>
@@ -94,8 +96,11 @@ const LETTER = "[\\p{L}\\p{N}]"
 /** Whether a word in `text` begins with `stem`. */
 export const begins = (text: string, stem: string) => new RegExp(`(?<!${LETTER})${stem}`, "iu").test(text)
 
-/** The files' markdown as pieces to draw. `stems` are the words looked for, which are marked. */
-export function bits(P: Overview, text: string, stems: string[] = []): Bit[] {
+/**
+ * The files' markdown as pieces to draw. `stems` are the words looked for, which are marked. `there`: the mechanics a link
+ * can lead to, where a change adds some.
+ */
+export function bits(P: Overview, text: string, stems: string[] = [], there: object = P.mechanics): Bit[] {
   const out: Bit[] = []
   const put = (x: string, how: { bold?: boolean; code?: boolean } = {}) => {
     if (stems.length === 0) return void out.push({ x, ...how })
@@ -107,7 +112,9 @@ export function bits(P: Overview, text: string, stems: string[] = []): Bit[] {
     if (m.index > at) put(text.slice(at, m.index))
     if (m[3] !== undefined) put(m[3], { bold: true })
     else if (m[4] !== undefined) put(m[4], { code: true })
-    else if (m[2]!.startsWith("#")) out.push(P.mechanics[m[2]!.slice(1)] ? { k: m[1]!, go: { mech: m[2]!.slice(1) } } : { x: m[1]! })
+    else if (m[2]!.startsWith("#"))
+      out.push(Object.hasOwn(there, m[2]!.slice(1)) ? { k: m[1]!, go: { mech: m[2]!.slice(1) } } : { x: m[1]! })
+    else if (!isSafe(m[2]!)) put(m[1]!)
     else out.push({ k: m[1]!, href: outside(P, m[2]!) })
     at = m.index + m[0].length
   }

@@ -852,7 +852,7 @@ describe("the page", () => {
     Object.assign(window, { innerWidth: 390, innerHeight: 844 })
     note("stomp").click()
     expect($(".trail button").textContent).toBe("← Whole wall")
-    button("What’s next").click()
+    button("Next").click()
     button("Wall climb").click()
     expect($(".trail button").textContent).toBe("← Back")
   })
