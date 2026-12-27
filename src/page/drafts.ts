@@ -43,6 +43,9 @@ const NO_SPEECH: Speech = { talk: talkFrom(null), kept: true, writing: new Set()
 const speechOf = (s: Shown) => s.talk ?? NO_SPEECH
 const inComments = (n: number) => some(n, "comment", "comments")
 export const parcelKey = (what: Parcel) => JSON.stringify(what)
+/** Comments and agreements as a JSON backup tagged with the project so another project can't import it by mistake. */
+export const backupOf = (P: Overview, talk: Speech["talk"]) =>
+  JSON.stringify({ project: P.project, title: P.title, remarks: talk.remarks, agreed: talk.agreed }, null, 2)
 
 /** What was asked for, as the text an agent gets. */
 export function parcelText(P: Overview, talk: Speech["talk"], what: Parcel, today: string): string {
@@ -223,7 +226,8 @@ function talkPanel(s: Shown, today: string): Panel {
       : away.length === 0
         ? "Say what you want in your own words. An agent works out which notes and links it changes, and sends a draft back."
         : undefined
-  const backupJson = JSON.stringify({ remarks: talk.remarks, agreed: talk.agreed }, null, 2)
+  const hasBackup = talk.remarks.length > 0 || Object.keys(talk.agreed).length > 0
+  const backupJson = backupOf(P, talk)
   const backupCopied = copied?.what === "backup"
   return {
     title,
@@ -289,7 +293,8 @@ function talkPanel(s: Shown, today: string): Panel {
         title: "Back up or restore comments",
         fold: "backup",
         look: "under",
-        ...(talk.remarks.length > 0
+        text: [x("Includes your comments and agreements, not unfinished text in open fields.")],
+        ...(hasBackup
           ? {
               acts: [
                 {

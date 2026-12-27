@@ -109,11 +109,13 @@ export const begins = (text: string, stem: string) => new RegExp(`(?<!${LETTER})
  * The files' markdown as pieces to draw. `stems` are the words looked for, which are marked. `there`: the mechanics a link
  * can lead to, where a change adds some.
  */
-export function bits(P: Overview, text: string, stems: string[] = [], there: object = P.mechanics): Bit[] {
+export function bits(P: Overview, text: string, stems: string[] = [], there: object = P.mechanics, part = false): Bit[] {
   const out: Bit[] = []
   const put = (x: string, how: { bold?: boolean; italic?: boolean; code?: boolean } = {}) => {
     if (stems.length === 0) return void out.push({ x, ...how })
-    const found = new RegExp(`(${stems.map((s) => `(?<!${LETTER})${s}${LETTER}*`).join("|")})`, "giu")
+    const found = part
+      ? new RegExp(`(${stems.join("|")})`, "giu")
+      : new RegExp(`(${stems.map((s) => `(?<!${LETTER})${s}${LETTER}*`).join("|")})`, "giu")
     x.split(found).forEach((piece, i) => piece !== "" && out.push({ x: piece, ...how, ...(i % 2 ? { hit: true } : {}) }))
   }
   let at = 0

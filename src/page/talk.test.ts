@@ -770,12 +770,33 @@ describe("the page with comments", () => {
     expect(title()).toBe("No comments yet")
 
     button("Back up or restore comments").click()
+    expect($(".panel").textContent).toContain("not unfinished text in open fields")
     const restoreField = () => $("[data-key=restore]") as HTMLTextAreaElement
     type("not json", restoreField())
     button("Restore").click()
     expect($(".panel").textContent).toContain("No valid backup comments found.")
 
+    const wrongProject = JSON.stringify({
+      project: "other-project",
+      title: "Other Game",
+      remarks: [{ id: "x1", words: "Wrong." }],
+      agreed: {},
+    })
+    type(wrongProject, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("That backup is for Other Game, not Hopper.")
+
+    const agreedOnly = JSON.stringify({ project: P.project, title: P.title, remarks: [], agreed: { 22: DAY_ } })
+    type(agreedOnly, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Restored 1 agreement.")
+    type(agreedOnly, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Everything in that backup is already here.")
+
     const backup = JSON.stringify({
+      project: P.project,
+      title: P.title,
       remarks: [{ id: "b1", words: "Restored idea." }],
       agreed: { 22: DAY_ },
     })
@@ -786,6 +807,9 @@ describe("the page with comments", () => {
 
     button("Copy backup").click()
     await settle()
-    expect(JSON.parse(clipboard[0]!).remarks[0].id).toBe("b1")
+    const copied = JSON.parse(clipboard[0]!)
+    expect(copied.project).toBe(P.project)
+    expect(copied.title).toBe(P.title)
+    expect(copied.remarks[0].id).toBe("b1")
   })
 })

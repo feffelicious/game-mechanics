@@ -257,23 +257,34 @@ function resultsPanel(s: Shown): Panel {
     }
   }
   const top = all ? ids : ids.slice(0, 12)
+  const meta =
+    found.kind === "code"
+      ? "Matched in code paths or switches."
+      : found.kind === "part"
+        ? "No word begins with that. These contain it."
+        : loose
+          ? "These have some of them."
+          : undefined
   return {
     title: lit
       ? `${asked} among ${LITS[lit][0].toLowerCase()}: ${ids.length}`
       : loose
         ? "Nothing has all of those words"
         : `${asked} is in ${some(ids.length, "mechanic", "mechanics")}`,
-    ...(loose ? { meta: "These have some of them." } : {}),
+    ...(meta !== undefined ? { meta } : {}),
     groups: groups(
       ...top.map((id): Group => {
         const m = g.M[id]!
-        const said = saidOf(m)
-          .flatMap((t) => t.split(/(?<=[.!?])\s+/))
-          .filter((t) => stems.some((stem) => begins(t, stem)))
+        const isFallback = found.kind === "code" || found.kind === "part"
+        const lines = isFallback
+          ? (found.why?.[id] ?? [])
+          : saidOf(m)
+              .flatMap((t) => t.split(/(?<=[.!?])\s+/))
+              .filter((t) => stems.some((stem) => begins(t, stem)))
         return {
           look: "hit",
           rows: [line(P, g, id, `${stateName(m)}, in ${areaName(P, m.area)}`)],
-          ...(said.length > 0 ? { quote: bits(P, said.slice(0, 2).join(" "), stems) } : {}),
+          ...(lines.length > 0 ? { quote: bits(P, lines.slice(0, 2).join(" "), stems, g.M, found.kind === "part") } : {}),
         }
       }),
       ids.length > top.length && {

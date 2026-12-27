@@ -4,7 +4,7 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import { backupOf, cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -332,25 +332,51 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     if (field.key === "restore") {
       const rawText = page.restoreWords.trim()
       if (rawText === "") return write(field.key)
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(rawText)
+      } catch {
+        parsed = undefined
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const meta = parsed as Record<string, unknown>
+        if (typeof meta["project"] === "string" && meta["project"] !== P.project) {
+          const other = typeof meta["title"] === "string" && meta["title"].trim() !== "" ? meta["title"].trim() : undefined
+          page.restored = other ? `That backup is for ${other}, not ${P.title}.` : "That backup is for another project."
+          return redraw(fieldAt(field.key))
+        }
+      }
       const incoming = talkFrom(rawText)
       const hasAgreed = Object.keys(incoming.agreed).length > 0
       if (incoming.remarks.length === 0 && !hasAgreed) {
         page.restored = "No valid backup comments found."
         return redraw(fieldAt(field.key))
       }
-      let added = 0
+      let addedComments = 0
+      let addedAgreed = 0
       store.change((talk) => {
         const seen = new Set(talk.remarks.map((r) => r.id))
         for (const r of incoming.remarks) {
           if (seen.has(r.id)) continue
           seen.add(r.id)
           talk.remarks.push(r)
-          added++
+          addedComments++
         }
-        for (const [k, d] of Object.entries(incoming.agreed)) talk.agreed[k] ??= d
+        for (const [k, d] of Object.entries(incoming.agreed)) {
+          if (talk.agreed[k] !== undefined) continue
+          talk.agreed[k] = d
+          addedAgreed++
+        }
       })
       page.restoreWords = ""
-      page.restored = added > 0 ? `Restored ${some(added, "comment", "comments")}.` : "All comments from that backup are already here."
+      page.restored =
+        addedComments > 0 && addedAgreed > 0
+          ? `Restored ${some(addedComments, "comment", "comments")} and ${some(addedAgreed, "agreement", "agreements")}.`
+          : addedComments > 0
+            ? `Restored ${some(addedComments, "comment", "comments")}.`
+            : addedAgreed > 0
+              ? `Restored ${some(addedAgreed, "agreement", "agreements")}.`
+              : "Everything in that backup is already here."
       return redraw(fieldAt(field.key))
     }
     const words = (store.talk.begun[field.key]?.words ?? field.words).trim()
@@ -439,8 +465,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function act(deed: Deed, pressed: HTMLElement) {
     if (deed.do === "copy") return copy(deed.what)
     if (deed.do === "copyBackup") {
-      const json = JSON.stringify({ remarks: store.talk.remarks, agreed: store.talk.agreed }, null, 2)
-      return copyText(json, (ok) => {
+      return copyText(backupOf(P, store.talk), (ok) => {
         page.copied = { what: "backup", ok }
         draw()
       })
@@ -550,8 +575,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       if (!isFree()) return
       e.preventDefault()
       const at = one(".board")!.getBoundingClientRect()
-      // Pinch zooms; sideways scroll or small vertical deltas pan when the wall overflows; otherwise wheel zooms.
-      const isPad = !e.ctrlKey && !e.metaKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 40 && canPan()))
+      // Pinch zooms; two-finger touchpad swipes pan (or stay put when the wall fits); mouse wheel zooms.
+      const isPad = !e.ctrlKey && !e.metaKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 40))
       if (isPad) {
         place(page.z, page.x - e.deltaX, page.y - e.deltaY)
         draw()
@@ -675,6 +700,17 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       else return
       return e.preventDefault()
     }
+    if ((e.key === "[" || e.key === "]") && page.pair && !isTyping && !e.metaKey && (!e.ctrlKey || e.altKey)) {
+      const D = comparedOf(P, page.pair)
+      const all = D ? changedIn(layout(true), D) : []
+      if (all.length === 0) return
+      e.preventDefault()
+      const atIdx = sel !== undefined ? all.indexOf(sel) : -1
+      const by = e.key === "]" ? 1 : -1
+      const to = all[atIdx < 0 ? (by > 0 ? 0 : all.length - 1) : (atIdx + by + all.length) % all.length]!
+      page.at = to
+      return set({ view: { k: "mech", id: to } })
+    }
     if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === "/") {
       const f = one(".find input") as HTMLInputElement | null
@@ -687,17 +723,6 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     if (e.key === "b" && page.pair) {
       e.preventDefault()
       return set({ after: !page.after })
-    }
-    if ((e.key === "[" || e.key === "]") && page.pair) {
-      const D = comparedOf(P, page.pair)
-      const all = D ? changedIn(layout(true), D) : []
-      if (all.length === 0) return
-      e.preventDefault()
-      const atIdx = sel !== undefined ? all.indexOf(sel) : -1
-      const by = e.key === "]" ? 1 : -1
-      const to = all[atIdx < 0 ? (by > 0 ? 0 : all.length - 1) : (atIdx + by + all.length) % all.length]!
-      page.at = to
-      return set({ view: { k: "mech", id: to } })
     }
     if (isFree()) {
       if (e.key === "+" || e.key === "=") return zoom(1.25)
@@ -840,7 +865,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         { class: `side${isAfter === after ? " y" : ""}` },
         h(
           "button",
-          { type: "button", class: "big_", "aria-pressed": String(isAfter === after), onclick: () => set({ after: isAfter }) },
+          {
+            type: "button",
+            class: "big_",
+            title: "Switch between Before and After (b)",
+            "aria-pressed": String(isAfter === after),
+            onclick: () => set({ after: isAfter }),
+          },
           h("span", { class: "small_" }, small),
           h("span", { class: "name_" }, name),
         ),
@@ -901,6 +932,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         h("span", { class: "unseen" }, "Find a mechanic by name or by what it does"),
         h("input", {
           type: "search",
+          title: "Press / to search",
           value: page.q,
           oninput: search_,
           placeholder: pair ? "Find a mechanic" : "Find by name or by what it does",
@@ -1100,6 +1132,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         isLoose && "loose",
         wrong.has(id) && "bad",
         number !== undefined && "numbered",
+        said > 0 && b.k !== "two" && "has-cm",
       ]
       const name = sel !== undefined ? g.M[sel]!.name : ""
       const says = [
@@ -1123,13 +1156,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       ]
       const size =
         b.k === "two" ? 12.5 : !isWall ? NAME_SIZE : z > 1 ? Math.min(17, NAME_SIZE + (z - 1) * 2.4) / z : Math.max(NAME_SIZE, SMALLEST / z)
+      const hasBadge = (said > 0 || number !== undefined) && !phone() && !isClose
       const lines =
         b.k === "wall"
           ? phone()
             ? 5
             : isClose
               ? 2
-              : linesThatFit(b.h * Math.min(1, z))
+              : linesThatFit(b.h * Math.min(1, z) - (hasBadge ? 10 : 0))
           : b.k === "one"
             ? Math.min(3, Math.max(1, Math.floor((b.h - 1) / 15)))
             : 2
@@ -1238,8 +1272,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         { "aria-live": "polite" },
         at < 0 ? some(all.length, "changed note", "changed notes") : `Changed note ${at + 1} of ${all.length}`,
       ),
-      h("button", { type: "button", "aria-label": "Previous changed note", onclick: turn(-1) }, "←"),
-      h("button", { type: "button", "aria-label": "Next changed note", onclick: turn(1) }, "→"),
+      h("button", { type: "button", "aria-label": "Previous changed note", title: "Previous changed note ([)", onclick: turn(-1) }, "←"),
+      h("button", { type: "button", "aria-label": "Next changed note", title: "Next changed note (])", onclick: turn(1) }, "→"),
     )
   }
 
@@ -1631,7 +1665,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   addEventListener("pointermove", onMove)
   addEventListener("pointerup", onRelease)
   addEventListener("pointercancel", onRelease)
-  addEventListener("popstate", () => app.isConnected && set(opening(P, location.hash), true))
+  addEventListener(
+    "popstate",
+    () => app.isConnected && set({ past: [], pair: undefined, lit: undefined, ...opening(P, location.hash) }, true),
+  )
   addEventListener("resize", () => app.isConnected && draw())
   document.fonts.ready.then(draw, () => {})
 }
