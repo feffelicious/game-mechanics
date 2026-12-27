@@ -750,4 +750,66 @@ describe("the page with comments", () => {
     open(P)
     expect(shown(".seg button").map((b) => b.textContent)).toEqual(["Wall", "Next", "Changes 7", "Comments, 1 draft", "Compare"])
   })
+
+  it("clears all answered comments and backs up or restores comments", async () => {
+    const key = `game-mechanics comments: ${P.project}`
+    disk.setItem(
+      key,
+      JSON.stringify({
+        remarks: [
+          { id: "d1", words: "One.", note: "run", sent: DAY_, answered: 21 },
+          { id: "d2", words: "Two.", note: "ice", sent: DAY_, answered: 21 },
+        ],
+        begun: {},
+        agreed: {},
+      }),
+    )
+    open(plainP, "#view=comments")
+    button("Answered earlier (2)").click()
+    button("Clear all").click()
+    expect(title()).toBe("No comments yet")
+
+    button("Back up or restore comments").click()
+    expect($(".panel").textContent).toContain("not unfinished text in open fields")
+    const restoreField = () => $("[data-key=restore]") as HTMLTextAreaElement
+    type("not json", restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("No valid backup comments found.")
+
+    const wrongProject = JSON.stringify({
+      project: "other-project",
+      title: "Other Game",
+      remarks: [{ id: "x1", words: "Wrong." }],
+      agreed: {},
+    })
+    type(wrongProject, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("That backup is for Other Game, not Hopper.")
+
+    const agreedOnly = JSON.stringify({ project: P.project, title: P.title, remarks: [], agreed: { 22: DAY_ } })
+    type(agreedOnly, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Restored 1 agreement.")
+    type(agreedOnly, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Everything in that backup is already here.")
+
+    const backup = JSON.stringify({
+      project: P.project,
+      title: P.title,
+      remarks: [{ id: "b1", words: "Restored idea." }],
+      agreed: { 22: DAY_ },
+    })
+    type(backup, restoreField())
+    button("Restore").click()
+    expect($(".panel").textContent).toContain("Restored 1 comment.")
+    expect(title()).toBe("1 comment, not sent")
+
+    button("Copy backup").click()
+    await settle()
+    const copied = JSON.parse(clipboard[0]!)
+    expect(copied.project).toBe(P.project)
+    expect(copied.title).toBe(P.title)
+    expect(copied.remarks[0].id).toBe("b1")
+  })
 })

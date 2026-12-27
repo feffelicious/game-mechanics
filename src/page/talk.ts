@@ -194,10 +194,16 @@ export function fatesOf(P: Overview, remarks: Remark[]): Map<string, Fate> {
 }
 
 /** The owner's own answer to a question, or wish to leave something out, while it is not answered in its turn. */
-export const waitingOn = (P: Overview, remarks: Remark[], c: Change, a: Answer, what: "ask" | "out"): Remark | undefined => {
+export const waitingOn = (
+  P: Overview,
+  remarks: Remark[],
+  c: Change,
+  a: Answer,
+  what: "ask" | "out",
+  fates: Map<string, Fate> = fatesOf(P, remarks),
+): Remark | undefined => {
   const words = what === "ask" ? a.ask?.words : a.said
   if (words === undefined) return undefined
-  const fates = fatesOf(P, remarks)
   return remarks.find(
     (r) =>
       r.pull === c.number &&

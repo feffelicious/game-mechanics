@@ -66,7 +66,7 @@ const large = (n: number, areas = 8): Overview => ({
 })
 const LAPTOP: Room = { w: 1440, h: 780, top: 58, listed: false }
 const WINDOWS = [LAPTOP, { ...LAPTOP, w: 1366, h: 650 }, { ...LAPTOP, w: 1280, h: 680 }, { ...LAPTOP, w: 1920, h: 960 }]
-const on = (data: Overview, room: Room, D?: Compared, after = true) => {
+const on = (data: Overview, room: Room, D?: Compared<Mech | number>, after = true) => {
   const g = layOut(data, D, after)
   return { g, wall: wallOf(g, (a) => areaName(data, a), room) }
 }
@@ -400,6 +400,37 @@ describe("finding", () => {
     expect(() => find("(.*[")).not.toThrow()
     expect(read(show({ k: "results" }, undefined, { q: "c++ teapot" }))[0]).toContain("No mechanic uses the word")
   })
+  it("searches code paths, switches, and substrings only as fallbacks and shows why", () => {
+    expect(find("src").ids).toEqual([])
+    const byCode = find("climb.gd")
+    expect(byCode.kind).toBe("code")
+    expect(byCode.ids).toContain("climb")
+    expect(byCode.why?.["climb"]).toContain("Code: src/climb.gd")
+    expect(read(show({ k: "results" }, undefined, { q: "climb.gd" }))).toContain("Matched in code paths or switches.")
+    const bySwitch = find("double_jump")
+    expect(bySwitch.kind).toBe("code")
+    expect(bySwitch.ids).toContain("jump")
+    expect(bySwitch.why?.["jump"]).toEqual(["Switch: double_jump"])
+    const byPart = find("atform")
+    expect(byPart.kind).toBe("part")
+    expect(byPart.ids).toContain("platforms")
+    const partPanel = panelOf({ P, g: layOut(P), after: true, all: false, q: "atform", lit: undefined }, { k: "results" })
+    expect(partPanel.meta).toBe("No word begins with that. These contain it.")
+    expect(partPanel.groups[0]!.quote!.some((b) => "x" in b && b.hit && b.x.toLowerCase() === "atform")).toBe(true)
+    // Primary match ("ice") must not pull in substring matches ("twice").
+    expect(find("ice").kind).toBeUndefined()
+    expect(find("ice").ids).toEqual(["ice"])
+  })
+  it("combines state filter and search query, and shows all results when asked", () => {
+    expect(read(show({ k: "results" }, undefined, { q: "jump", lit: "cut" }))[0]).toBe("“jump” among cut: none")
+    const many = large(20)
+    const g = layOut(many)
+    const limited = panelOf({ P: many, g, after: true, all: false, q: "area", lit: undefined }, { k: "results" })
+    expect(limited.groups.filter((gr) => gr.look === "hit")).toHaveLength(12)
+    expect(limited.groups.at(-1)!.more?.words).toBe("Show all 20")
+    const expanded = panelOf({ P: many, g, after: true, all: true, q: "area", lit: undefined }, { k: "results" })
+    expect(expanded.groups.filter((gr) => gr.look === "hit")).toHaveLength(20)
+  })
 })
 
 describe("the panels", () => {
@@ -426,7 +457,7 @@ describe("the panels", () => {
       "> Foes that turn round | #15, draft, code of 2 mechanics",
       "# Players notice nothing yet (2)",
       "> A glide | #17, code of 2 mechanics, check fails",
-      "> Platforms that fall | #16, code of 1 mechanic",
+      "> Platforms that fall | #16, code of 1 mechanic, conflicts",
       "# No game code (1)",
       "> A better plan | #18",
     ])
@@ -527,7 +558,7 @@ describe("the panels", () => {
   })
 
   it("say nothing of the code when nobody said which files are the game's", () => {
-    const quiet = <T extends { compared: Overview["changes"][number]["compared"] }>(c: T): T => ({
+    const quiet = <T extends { compared: Compared<Mech | number> }>(c: T): T => ({
       ...c,
       compared: { ...c.compared, size: {}, files: 0, lines: 0, loose: [] },
     })
@@ -882,5 +913,126 @@ describe("the page", () => {
     expect($(".board").textContent).toBe("No mechanic has a file yet.")
     button("Changes 0").click()
     expect($(".panel").textContent).toContain("It was made offline.")
+  })
+
+  it("draws directional hover links and rings even when all links are hidden", () => {
+    expect($(".ln-in").getAttribute("d")).toBe("")
+    expect($(".ln-out").getAttribute("d")).toBe("")
+    note("stomp").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+    vi.advanceTimersByTime(200)
+    expect($(".ln-in").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-inArr").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-out").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect($(".ln-outArr").getAttribute("d")!.match(/M/g)).toHaveLength(1)
+    expect(note("jump").className).toContain("ring-in")
+    expect(note("spikes").className).toContain("ring-out")
+  })
+
+  it("supports arrow chevrons on full web links and 2nd-hop notes on narrow desktops", () => {
+    const links = linksOf(layOut(P), wallOf(layOut(P), (a) => areaName(P, a), LAPTOP))
+    expect(links.every((l) => l.arrow.startsWith("M") && l.arrow.includes("L"))).toBe(true)
+    const chain = large(12, 4)
+    chain.mechanics["m0"]!.needs = []
+    for (let i = 1; i < 6; i++) chain.mechanics[`m${i}`]!.needs = [`m${i - 1}`]
+    const held = heldOf(layOut(chain), "m2", { w: 900, h: 700, top: 58, listed: false }, 300)
+    expect(held.farLeft).toContain("m0")
+    expect(held.farRight).toContain("m4")
+  })
+
+  it("supports /, b, [, ], Escape in search, and flank ArrowRight focusing card head", () => {
+    press("/")
+    expect(document.activeElement).toBe($("input"))
+    const field = $("input") as HTMLInputElement
+    field.value = "ice"
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+    press("Escape")
+    expect(field.value).toBe("")
+    expect($(".panel")).toBeNull()
+
+    location.hash = "#change=14"
+    open()
+    press("b")
+    expect($("header").className).toBe("top vs")
+    press("b")
+    expect($("header").className).toBe("top vs on")
+    press("]")
+    expect($(".walk").textContent).toContain("Changed note 1 of 5")
+    press("[")
+    expect($(".walk").textContent).toContain("Changed note 5 of 5")
+    // Alt (macOS Option) and Ctrl+Alt (Windows AltGr) must also work for [ and ].
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "]", altKey: true, bubbles: true, cancelable: true }))
+    expect($(".walk").textContent).toContain("Changed note 1 of 5")
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "[", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+    )
+    expect($(".walk").textContent).toContain("Changed note 5 of 5")
+
+    location.hash = "#mechanic=stomp"
+    open()
+    note("jump").focus()
+    press("ArrowRight")
+    expect(document.activeElement).toBe($("#head"))
+  })
+
+  it("goes back to the change with Escape, after ] picked up its first note from the list", () => {
+    open()
+    button("Changes 5").click()
+    button("Dash, and a faster run").click()
+    press("]")
+    expect($(".walk").textContent).toContain("Changed note 1 of 5")
+    press("]")
+    press("Escape")
+    expect($("header").className).toBe("top vs on")
+    expect($(".panel h2").textContent).toBe("Dash, and a faster run")
+  })
+
+  it("keeps the wall at 100% on a touchpad swipe and zooms on pinch", () => {
+    const board = $(".board")
+    board.dispatchEvent(new WheelEvent("wheel", { deltaY: 12, deltaMode: 0, bubbles: true, cancelable: true }))
+    expect($(".now").textContent).toBe("100%")
+    const pinch = Object.assign(new WheelEvent("wheel", { deltaY: -30, deltaMode: 0, bubbles: true, cancelable: true }), {
+      ctrlKey: true,
+    })
+    board.dispatchEvent(pinch)
+    expect($(".now").textContent).not.toBe("100%")
+  })
+
+  it("round-trips state, side=before, and view=wrong in hash and resets state on popstate", () => {
+    for (const hash of ["#change=14&side=before", "#state=live", "#find=jump&state=live", "#view=wrong"])
+      expect(hashOf(opening(P, hash))).toBe(hash)
+    expect(plain("*soft* **bold** `code`")).toBe("soft bold code")
+    expect(bits(P, "*soft*")).toEqual([{ x: "soft", italic: true }])
+    open()
+    // Back from comparison clears header and notes.
+    button("Changes 5").click()
+    button("Dash, and a faster run").click()
+    expect($("header").className).toBe("top vs on")
+    history.replaceState(null, "", "#")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+    expect($("header").className).toBe("top")
+    expect(note("dash")).toBeNull()
+    // Back from state filter clears aria-pressed and search filter.
+    button("Planned").click()
+    expect($("[data-lit=planned]").getAttribute("aria-pressed")).toBe("true")
+    history.replaceState(null, "", "#")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+    expect($("[data-lit=planned]").getAttribute("aria-pressed")).toBe("false")
+    expect($(".panel")).toBeNull()
+    // Back from second picked-up note resets trail so it doesn't duplicate.
+    note("stomp").click()
+    note("jump").click()
+    expect($(".trail").textContent).toBe("← Whole wallStompJump")
+    history.replaceState(null, "", "#mechanic=stomp")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+    expect($(".trail").textContent).toBe("← Whole wallStomp")
+  })
+
+  it("keeps multiple folds expanded independently on a card", () => {
+    location.hash = "#mechanic=climb"
+    open()
+    button("Open changes that touch it").click()
+    button("Read more, and where its code is").click()
+    expect(button("Open changes that touch it").getAttribute("aria-expanded")).toBe("true")
+    expect(button("Read more, and where its code is").getAttribute("aria-expanded")).toBe("true")
   })
 })

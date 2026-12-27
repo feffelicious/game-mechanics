@@ -200,6 +200,36 @@ describe("what went in", () => {
   it("needs the mechanics to be on the main branch", () => {
     expect(() => game.ask({ now: game.commits[0]!, pulls: [] })).toThrow("There is no docs/mechanics/config.json on main.")
   })
+
+  it("deduplicates step snapshots in pool and handles unchanged commits", () => {
+    const git = (...a: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], {
+        cwd: game.root,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim()
+    const was = git("rev-parse", "HEAD")
+    try {
+      git("commit", "-q", "--allow-empty", "-m", "Empty note commit")
+      const mid = git("rev-parse", "HEAD")
+      git("commit", "-q", "--allow-empty", "-m", "Another empty commit")
+      const tip = git("rev-parse", "HEAD")
+      writeFileSync(join(game.root, "README.md"), "Updated readme\n")
+      git("add", "README.md")
+      git("commit", "-q", "-m", "Docs tweak")
+      const docsTip = git("rev-parse", "HEAD")
+      const data = game.ask({ last: game.commits[2]!, now: docsTip, pulls: [] })
+      expect(data.steps.length).toBeGreaterThanOrEqual(4)
+      expect(data.pool?.length ?? 0).toBeLessThanOrEqual(1)
+      // Earlier step referencing a changed mechanic uses numeric pool indices.
+      const carries = data.steps.find((s) => s.number === 13)!
+      expect(Object.values(carries.compared.before).every((v) => v === null || typeof v === "number")).toBe(true)
+      expect(mid).not.toBe(tip)
+    } finally {
+      git("reset", "-q", "--hard", was)
+      rmSync(join(game.root, "README.md"), { force: true })
+    }
+  })
 })
 
 describe("reading what people wrote", () => {

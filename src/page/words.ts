@@ -3,10 +3,19 @@ import type { Mech, Overview, Size } from "../overview/types.ts"
 import type { State } from "../types.ts"
 
 /** What a click leads to. */
-export type Go = { mech: string } | { change: number } | { step: string } | { all: true } | { clean: boolean } | { talk: true }
+export type Go =
+  | { mech: string }
+  | { change: number }
+  | { step: string }
+  | { all: true }
+  | { clean: boolean }
+  | { clearLit: true }
+  | { talk: true }
 /** A piece of a sentence: words, or a link to something here or outside. `is`: only in the old text, or only in the new. */
 export type Bit =
-  { x: string; bold?: boolean; code?: boolean; hit?: boolean; is?: "del" | "ins" } | { k: string; go: Go } | { k: string; href: string }
+  | { x: string; bold?: boolean; italic?: boolean; code?: boolean; hit?: boolean; is?: "del" | "ins" }
+  | { k: string; go: Go }
+  | { k: string; href: string }
 
 export type Lit = State | "gaps"
 /** A state in one word, for the small label on a note. */
@@ -63,8 +72,8 @@ export const percent = (n: number) => (n < 1 ? "under 1%" : `${n}%`)
 export const share = (n: number, of: number) => Math.round((n / Math.max(1, of)) * 100)
 export const capital = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1)
 
-const MARKS = /\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|`([^`]+)`/g
-export const plain = (s: string) => s.replace(MARKS, (_, link, __, bold, code) => link ?? bold ?? code)
+const MARKS = /\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*\s](?:[^*]*[^*\s])?)\*|`([^`]+)`/g
+export const plain = (s: string) => s.replace(MARKS, (_, link, __, bold, italic, code) => link ?? bold ?? italic ?? code)
 export const firstSentence = (s: string) => /^.*?[.!?](?=\s|$)/.exec(plain(s))?.[0] ?? plain(s)
 
 /** A path short enough for a sentence. `index.ts` and its like say nothing alone, so they keep their folder. */
@@ -100,18 +109,21 @@ export const begins = (text: string, stem: string) => new RegExp(`(?<!${LETTER})
  * The files' markdown as pieces to draw. `stems` are the words looked for, which are marked. `there`: the mechanics a link
  * can lead to, where a change adds some.
  */
-export function bits(P: Overview, text: string, stems: string[] = [], there: object = P.mechanics): Bit[] {
+export function bits(P: Overview, text: string, stems: string[] = [], there: object = P.mechanics, part = false): Bit[] {
   const out: Bit[] = []
-  const put = (x: string, how: { bold?: boolean; code?: boolean } = {}) => {
+  const put = (x: string, how: { bold?: boolean; italic?: boolean; code?: boolean } = {}) => {
     if (stems.length === 0) return void out.push({ x, ...how })
-    const found = new RegExp(`(${stems.map((s) => `(?<!${LETTER})${s}${LETTER}*`).join("|")})`, "giu")
+    const found = part
+      ? new RegExp(`(${stems.join("|")})`, "giu")
+      : new RegExp(`(${stems.map((s) => `(?<!${LETTER})${s}${LETTER}*`).join("|")})`, "giu")
     x.split(found).forEach((piece, i) => piece !== "" && out.push({ x: piece, ...how, ...(i % 2 ? { hit: true } : {}) }))
   }
   let at = 0
   for (const m of text.matchAll(MARKS)) {
     if (m.index > at) put(text.slice(at, m.index))
     if (m[3] !== undefined) put(m[3], { bold: true })
-    else if (m[4] !== undefined) put(m[4], { code: true })
+    else if (m[4] !== undefined) put(m[4], { italic: true })
+    else if (m[5] !== undefined) put(m[5], { code: true })
     else if (m[2]!.startsWith("#"))
       out.push(Object.hasOwn(there, m[2]!.slice(1)) ? { k: m[1]!, go: { mech: m[2]!.slice(1) } } : { x: m[1]! })
     else if (!isSafe(m[2]!)) put(m[1]!)
