@@ -974,6 +974,18 @@ describe("the page", () => {
     expect(document.activeElement).toBe($("#head"))
   })
 
+  it("goes back to the change with Escape, after ] picked up its first note from the list", () => {
+    open()
+    button("Changes 5").click()
+    button("Dash, and a faster run").click()
+    press("]")
+    expect($(".walk").textContent).toContain("Changed note 1 of 5")
+    press("]")
+    press("Escape")
+    expect($("header").className).toBe("top vs on")
+    expect($(".panel h2").textContent).toBe("Dash, and a faster run")
+  })
+
   it("keeps the wall at 100% on a touchpad swipe and zooms on pinch", () => {
     const board = $(".board")
     board.dispatchEvent(new WheelEvent("wheel", { deltaY: 12, deltaMode: 0, bubbles: true, cancelable: true }))

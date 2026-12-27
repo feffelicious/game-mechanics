@@ -709,7 +709,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       const by = e.key === "]" ? 1 : -1
       const to = all[atIdx < 0 ? (by > 0 ? 0 : all.length - 1) : (atIdx + by + all.length) % all.length]!
       page.at = to
-      return set({ view: { k: "mech", id: to } })
+      // From a list, the note comes after it, so that Escape leads back there. From note to note, nothing is added.
+      return (sel === undefined ? go : set)({ view: { k: "mech", id: to } })
     }
     if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === "/") {
