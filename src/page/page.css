@@ -165,6 +165,9 @@ del,ins{border-radius:2px;padding:0 1px;text-decoration-thickness:1.5px;box-deco
 .wb-compose textarea{min-height:68px;resize:vertical}
 .wb-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .wb-acts .main{margin:0}
+.wb-inc{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#48544C;cursor:pointer;margin-bottom:4px;user-select:none}
+.wb-inc input{width:15px;height:15px;margin:0;accent-color:#141C18;cursor:pointer}
+.said-off .qt{opacity:.52}
 
 @media (max-width:1380px) and (min-width:821px){.panel{width:332px;padding:8px 20px 32px}.n{font-stretch:78%}.listed .k-wall{font-stretch:71%}.listed .k-wall.s-cut .nm{font-stretch:68%}.top{gap:6px 14px}.foot{gap:6px 12px;font-size:14px}.key button{padding:0 6px;gap:6px}.legend{gap:12px}.find{flex-basis:250px}.vs .find{flex-basis:170px}}
 @media (max-width:1180px) and (min-width:821px){.foot{gap:6px;font-size:13px}.key button{padding:0 4px;gap:5px}.key .sw{width:16px}.ctl button{padding:0 8px}.legend{gap:9px}}

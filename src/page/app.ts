@@ -158,6 +158,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             ...liveCfg,
             connected: false,
             agentConnected: false,
+            eventSubscriberActive: false,
             tasks: [],
             composer: {
               intent: "draft",
@@ -165,6 +166,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               deliveryPinned: false,
               notes: [],
               instructions: "",
+              excludedRemarks: [],
             },
             answers: {},
             replies: {},
@@ -272,10 +274,11 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   async function fetchTasks() {
     if (!page.live?.mcpUrl || typeof fetch !== "function" || !app.isConnected) return
     try {
-      const res = await apiJson<{ tasks: TaskView[]; talk?: unknown; agentConnected?: boolean }>("/api/tasks")
+      const res = await apiJson<{ tasks: TaskView[]; talk?: unknown; agentConnected?: boolean; eventSubscriberActive?: boolean }>("/api/tasks")
       if (!app.isConnected || !page.live) return
       page.live.tasks = res.tasks ?? []
       if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+      if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
       if (
         res.talk &&
         rawStore.talk.remarks.length === 0 &&
@@ -754,11 +757,20 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     }
     if (deed.do === "startTask") {
       if (!page.live?.mcpUrl) return
+      const curFates = fatesOf(P, store.talk.remarks, page.live.tasks)
+      const unsentNow = store.talk.remarks.filter((r) => curFates.get(r.id)!.k === "unsent")
+      const excluded: string[] = []
+      if (deed.note !== undefined) {
+        for (const r of unsentNow) if (r.note !== deed.note) excluded.push(r.id)
+      } else if (deed.pull !== undefined) {
+        for (const r of unsentNow) if (r.pull !== deed.pull) excluded.push(r.id)
+      }
       page.live.composer.intent = deed.intent
       page.live.composer.delivery = defaultTaskDelivery(deed.intent)
       page.live.composer.deliveryPinned = false
       page.live.composer.notes = deed.note ? [deed.note] : []
       page.live.composer.pull = deed.pull
+      page.live.composer.excludedRemarks = excluded
       page.live.error = undefined
       page.live.notice = undefined
       go({ view: { k: "talk" } })
@@ -772,13 +784,21 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       go({ view: { k: "talk" } })
       return
     }
+    if (deed.do === "toggleRemark") {
+      if (!page.live?.mcpUrl) return
+      const cur = page.live.composer.excludedRemarks
+      page.live.composer.excludedRemarks = cur.includes(deed.id) ? cur.filter((x) => x !== deed.id) : [...cur, deed.id]
+      draw()
+      return
+    }
     if (deed.do === "sendTask" || deed.do === "copyTask") {
       if (!page.live?.mcpUrl) return
       const curFates = fatesOf(P, store.talk.remarks, page.live.tasks)
-      const unsentRemarks = store.talk.remarks.filter((r) => curFates.get(r.id)!.k === "unsent")
-      if (unsentRemarks.some((r) => store.talk.begun[editKey(r.id)])) {
+      const excluded = new Set(page.live.composer.excludedRemarks)
+      const includedRemarks = store.talk.remarks.filter((r) => curFates.get(r.id)!.k === "unsent" && !excluded.has(r.id))
+      if (includedRemarks.some((r) => store.talk.begun[editKey(r.id)])) {
         store.change((talk) => {
-          for (const r of unsentRemarks) {
+          for (const r of includedRemarks) {
             const begun = talk.begun[editKey(r.id)]
             if (begun) settled(talk, { key: editKey(r.id), to: begun, edit: r.id }, begun.words.trim())
             page.writing.delete(editKey(r.id))
@@ -786,8 +806,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         })
       }
       const { intent, delivery, notes, pull, instructions } = page.live.composer
-      if (unsentRemarks.length === 0 && instructions.trim() === "" && notes.length === 0 && pull === undefined) {
-        page.live.error = "Write instructions, add a comment, or pick a mechanic first."
+      if (includedRemarks.length === 0 && instructions.trim() === "" && notes.length === 0 && pull === undefined) {
+        page.live.error = "Write instructions, check a comment, or pick a mechanic first."
         return draw()
       }
       const built = composeWorkPrompt(P, {
@@ -796,7 +816,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         notes,
         ...(pull !== undefined ? { pull } : {}),
         instructions,
-        remarks: unsentRemarks,
+        remarks: includedRemarks,
       })
       if (deed.do === "copyTask") {
         copyText(built.prompt, (ok) => {
@@ -808,12 +828,12 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         })
         return
       }
-      const remarkIds = unsentRemarks.map((r) => r.id)
+      const remarkIds = includedRemarks.map((r) => r.id)
       page.live.busy = "task"
       page.live.error = undefined
       page.live.notice = undefined
       draw()
-      void apiJson<{ task: TaskView; agentConnected?: boolean }>("/api/tasks", {
+      void apiJson<{ task: TaskView; agentConnected?: boolean; eventSubscriberActive?: boolean }>("/api/tasks", {
         method: "POST",
         body: JSON.stringify({
           intent,
@@ -836,12 +856,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             page.live.busy = undefined
             page.live.tasks = [res.task, ...page.live.tasks.filter((t) => t.id !== res.task.id)]
             if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
             page.live.composer.instructions = ""
             page.live.composer.notes = []
             page.live.composer.pull = undefined
             page.live.composer.deliveryPinned = false
-            page.live.notice = res.agentConnected
-              ? "Task sent to connected agent."
+            page.live.composer.excludedRemarks = []
+            page.live.notice = res.eventSubscriberActive
+              ? "Task sent to live agent."
               : "Task queued — run work_on_next_task in your agent to pick it up."
           }
           draw()
@@ -864,17 +886,21 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       }
       page.live.error = undefined
       page.live.notice = undefined
-      void apiJson<{ task: TaskView; agentConnected?: boolean }>(`/api/tasks/${encodeURIComponent(deed.taskId)}/answer`, {
-        method: "POST",
-        body: JSON.stringify({ questionId: deed.questionId, answer: clean }),
-      })
+      void apiJson<{ task: TaskView; agentConnected?: boolean; eventSubscriberActive?: boolean }>(
+        `/api/tasks/${encodeURIComponent(deed.taskId)}/answer`,
+        {
+          method: "POST",
+          body: JSON.stringify({ questionId: deed.questionId, answer: clean }),
+        },
+      )
         .then((res) => {
           if (page.live) {
             page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
             delete page.live.answers[`${deed.taskId}:${deed.questionId}`]
             if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
-            page.live.notice = res.agentConnected
-              ? "Answer sent to connected agent."
+            if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
+            page.live.notice = res.eventSubscriberActive
+              ? "Answer sent to live agent."
               : "Answer saved — run work_on_next_task in your agent to continue."
           }
           draw()
@@ -890,7 +916,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       const on = today()
       page.live.error = undefined
       page.live.notice = undefined
-      void apiJson<{ task: TaskView; stamped?: string[]; overview?: Overview; agentConnected?: boolean }>(
+      void apiJson<{ task: TaskView; stamped?: string[]; overview?: Overview; agentConnected?: boolean; eventSubscriberActive?: boolean }>(
         `/api/tasks/${encodeURIComponent(deed.taskId)}/agree`,
         { method: "POST", body: JSON.stringify({ on }) },
       )
@@ -903,13 +929,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           if (page.live) {
             page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
             if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
             page.live.notice =
               res.stamped && res.stamped.length > 0
                 ? `Agreed and stamped agreed: ${on} on ${res.stamped.join(", ")}.`
-                : res.task.pr !== undefined
-                  ? res.agentConnected
-                    ? `Agreement sent to connected agent for PR #${res.task.pr}.`
-                    : `Agreement recorded for PR #${res.task.pr} — run work_on_next_task in your agent to stamp Agreed: ${on}.`
+                : res.task.agreementPending
+                  ? res.eventSubscriberActive
+                    ? `Agreement sent to live agent${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""}.`
+                    : `Agreement recorded${res.task.pr !== undefined ? ` for PR #${res.task.pr}` : ""} — run work_on_next_task in your agent to stamp Agreed: ${on}.`
                   : `Marked done (${on}).`
           }
           if (res.overview) applyOverview(res.overview)
@@ -930,10 +957,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       }
       page.live.error = undefined
       page.live.notice = undefined
-      void apiJson<{ task: TaskView; agentConnected?: boolean }>(`/api/tasks/${encodeURIComponent(deed.taskId)}/feedback`, {
-        method: "POST",
-        body: JSON.stringify({ message: msg, ...(deed.cancel ? { cancel: true } : { reopen: true }) }),
-      })
+      void apiJson<{ task: TaskView; agentConnected?: boolean; eventSubscriberActive?: boolean }>(
+        `/api/tasks/${encodeURIComponent(deed.taskId)}/feedback`,
+        {
+          method: "POST",
+          body: JSON.stringify({ message: msg, ...(deed.cancel ? { cancel: true } : { reopen: true }) }),
+        },
+      )
         .then((res) => {
           if (deed.cancel && res.task.remarkIds?.length) {
             const ids = new Set(res.task.remarkIds)
@@ -945,15 +975,19 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                 }
               }
             })
+            if (page.live) {
+              page.live.composer.excludedRemarks = page.live.composer.excludedRemarks.filter((id) => !ids.has(id))
+            }
           }
           if (page.live) {
             page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
             delete page.live.replies[deed.taskId]
             if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            if (typeof res.eventSubscriberActive === "boolean") page.live.eventSubscriberActive = res.eventSubscriberActive
             page.live.notice = deed.cancel
               ? "Task cancelled."
-              : res.agentConnected
-                ? "Follow-up sent to connected agent."
+              : res.eventSubscriberActive
+                ? "Follow-up sent to live agent."
                 : "Follow-up queued — run work_on_next_task in your agent to continue."
           }
           draw()
@@ -2132,7 +2166,20 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   const bubble = (q: Said): Drawn =>
     h(
       "div",
-      { key: q.id, class: "said", "data-r": q.id },
+      { key: q.id, class: `said${q.include === false ? " said-off" : ""}`, "data-r": q.id },
+      q.include !== undefined &&
+        q.id !== undefined &&
+        h(
+          "label",
+          { class: "wb-inc" },
+          h("input", {
+            type: "checkbox",
+            checked: q.include,
+            "aria-label": `Include comment in task`,
+            onchange: (e: Event) => act({ do: "toggleRemark", id: q.id! }, e.currentTarget as HTMLElement),
+          }),
+          h("span", {}, q.include ? "Included in task" : "Not included"),
+        ),
       !!q.lead && h("p", { class: "lead" }, q.lead),
       q.field ? writeIn(q.field) : h("blockquote", { class: "qt" }, q.words),
       acts(q.acts),
@@ -2263,7 +2310,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               g.id === "wb-active-tasks" ? live.tasks.filter(isActiveWorkTask) : live.tasks.filter((t) => !isActiveWorkTask(t))
             const statusText = (t: TaskView) =>
               t.agreedAt
-                ? `Agreed ${day(t.agreedAt)}`
+                ? t.agreementPending
+                  ? `Agreed ${day(t.agreedAt)} (pending PR)`
+                  : `Agreed ${day(t.agreedAt)}`
                 : t.status === "waiting_for_human"
                   ? "Needs answer"
                   : t.status === "working"
@@ -2285,18 +2334,23 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               { key: g.id, class: "wb-list" },
               list.map((t) => {
                 const openQs = t.questions.filter((q) => q.answer === undefined)
+                const isReadOnlyTask = t.intent === "review" || t.intent === "ask"
                 const canAgree =
                   !t.agreedAt &&
                   t.status !== "cancelled" &&
                   openQs.length === 0 &&
                   (t.status === "done" || t.status === "working" || t.status === "waiting_for_human")
+                const stampTargets =
+                  (t.intent === "draft" || t.intent === "plan") && t.delivery === "direct" && t.pr === undefined
+                    ? [...new Set((t.changed ?? []).filter((id) => Object.hasOwn(P.mechanics, id)))]
+                    : []
                 const agreeLabel =
-                  t.pr !== undefined
+                  t.pr !== undefined && !isReadOnlyTask
                     ? `Agree to PR #${t.pr}`
-                    : t.intent === "review" || t.intent === "ask"
+                    : isReadOnlyTask
                       ? "Mark done"
-                      : t.notes.length > 0 || (t.changed?.length ?? 0) > 0
-                        ? "Agree & stamp date"
+                      : stampTargets.length > 0
+                        ? `Agree & stamp ${stampTargets.slice(0, 3).join(", ")}${stampTargets.length > 3 ? ` +${stampTargets.length - 3}` : ""}`
                         : "Agree"
                 const lastAgentNote = [...t.updates]
                   .reverse()
@@ -2312,7 +2366,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                     { class: "wb-top" },
                     h("span", { class: `wb-st st-${t.status}` }, statusText(t)),
                     h("span", { class: "wb-tag" }, intentLabel[t.intent]),
-                    h("span", { class: "wb-tag" }, t.delivery === "draft-pr" ? "Draft PR" : "Direct"),
+                    !isReadOnlyTask && h("span", { class: "wb-tag" }, t.delivery === "draft-pr" ? "Draft PR" : "Direct"),
                     !!t.agent && h("span", { class: "wb-meta" }, t.agent),
                     !!t.branch && h("span", { class: "wb-meta" }, t.branch),
                     t.pr !== undefined &&
@@ -2466,6 +2520,12 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           (() => {
             const live = page.live!
             const comp = live.composer
+            const isReadOnlyIntent = comp.intent === "review" || comp.intent === "ask"
+            const curFates = fatesOf(P, store.talk.remarks, live.tasks)
+            const excludedSet = new Set(comp.excludedRemarks)
+            const checkedComments = store.talk.remarks.filter(
+              (r) => curFates.get(r.id)!.k === "unsent" && !excludedSet.has(r.id),
+            ).length
             const intents: [TaskIntentView, string][] = [
               ["draft", "Draft notes"],
               ["plan", "Plan"],
@@ -2478,7 +2538,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               ["direct", "Work directly"],
             ]
             const placeholders: Record<TaskIntentView, string> = {
-              draft: "Describe what should change, or a new idea (any unsent comments above are included)…",
+              draft: "Describe what should change, or a new idea (checked comments above are included)…",
               plan: "What should the plan cover or keep in mind?",
               build: "What should be built, fixed, or tested?",
               review: "What should the PR review focus on?",
@@ -2492,7 +2552,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               { key: "wb-composer", class: "wb-compose" },
               h(
                 "div",
-                { class: "wb-seg", role: "group", "aria-label": "Task type" },
+                { key: "wb-intent", class: "wb-seg", role: "group", "aria-label": "Task type" },
                 intents.map(([val, label]) =>
                   h(
                     "button",
@@ -2511,38 +2571,43 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                   ),
                 ),
               ),
-              h(
-                "div",
-                { class: "wb-seg", role: "group", "aria-label": "Delivery mode" },
-                deliveries.map(([val, label]) =>
-                  h(
-                    "button",
-                    {
-                      key: val,
-                      type: "button",
-                      class: comp.delivery === val ? "y" : "",
-                      "aria-pressed": String(comp.delivery === val),
-                      onclick: () => {
-                        comp.delivery = val
-                        comp.deliveryPinned = true
-                        draw()
+              !isReadOnlyIntent &&
+                h(
+                  "div",
+                  { key: "wb-delivery", class: "wb-seg", role: "group", "aria-label": "Delivery mode" },
+                  deliveries.map(([val, label]) =>
+                    h(
+                      "button",
+                      {
+                        key: val,
+                        type: "button",
+                        class: comp.delivery === val ? "y" : "",
+                        "aria-pressed": String(comp.delivery === val),
+                        onclick: () => {
+                          comp.delivery = val
+                          comp.deliveryPinned = true
+                          draw()
+                        },
                       },
-                    },
-                    label,
+                      label,
+                    ),
                   ),
                 ),
-              ),
               h(
                 "p",
-                { class: "wb-meta" },
-                comp.delivery === "draft-pr"
-                  ? "Opens a draft pull request on a branch so you can review and agree before merging."
-                  : "Edits your local branch directly so changes appear live on the wall.",
+                { key: "wb-hint", class: "wb-meta" },
+                comp.intent === "review"
+                  ? "Reviews the pull request against your mechanics files and posts findings back here."
+                  : comp.intent === "ask"
+                    ? "Discusses the mechanics and answers your question here without editing files."
+                    : comp.delivery === "draft-pr"
+                      ? "Opens a draft pull request on a branch so you can review and agree before merging."
+                      : "Edits your local branch directly so changes appear live on the wall.",
               ),
               comp.pull !== undefined &&
                 h(
                   "div",
-                  { class: "wb-chips" },
+                  { key: "wb-pull", class: "wb-chips" },
                   h(
                     "button",
                     {
@@ -2562,6 +2627,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                 h(
                   "select",
                   {
+                    key: "wb-pr-pick",
                     "aria-label": "Pick a pull request to review",
                     value: "",
                     onchange: (e: Event) => {
@@ -2576,7 +2642,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               (comp.notes.length > 0 || pickable.length > 0) &&
                 h(
                   "div",
-                  { class: "wb-chips" },
+                  { key: "wb-notes", class: "wb-chips" },
                   comp.notes.map((nid) =>
                     h(
                       "button",
@@ -2597,6 +2663,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                     h(
                       "select",
                       {
+                        key: "wb-note-pick",
                         "aria-label": "Add a mechanic to this task",
                         value: "",
                         onchange: (e: Event) => {
@@ -2610,6 +2677,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                     ),
                 ),
               h("textarea", {
+                key: "wb-text",
                 "aria-label": "Task instructions",
                 value: comp.instructions,
                 rows: 3,
@@ -2621,7 +2689,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               }),
               h(
                 "div",
-                { class: "wb-acts" },
+                { key: "wb-acts", class: "wb-acts" },
                 h(
                   "button",
                   {
@@ -2630,7 +2698,11 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
                     disabled: live.busy === "task",
                     onclick: (e: MouseEvent) => act({ do: "sendTask" }, e.currentTarget as HTMLElement),
                   },
-                  live.busy === "task" ? "Sending…" : "Send to agent",
+                  live.busy === "task"
+                    ? "Sending…"
+                    : checkedComments > 0
+                      ? `Send to agent (${some(checkedComments, "comment", "comments")})`
+                      : "Send to agent",
                 ),
                 h(
                   "button",

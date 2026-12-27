@@ -76,6 +76,7 @@ export function createMechanicsEvents(store: WorkbenchStore, options: Partial<Ev
   ) =>
     (ctx: { maxEvents?: number; maxAgeMs?: number }, args: A, cursor: string | null) => {
       store.touchMcpClient()
+      store.touchEventSubscriber()
       const res = store.queryEvents({
         name,
         cursor,
@@ -443,6 +444,7 @@ export function createMechanicsMcp(ctx: MechanicsMcpContext): { factory: McpServ
               ...(t.pr !== undefined ? { pr: t.pr } : {}),
               ...(t.branch ? { branch: t.branch } : {}),
               ...(t.agreedAt ? { agreedAt: t.agreedAt } : {}),
+              ...(t.agreementPending ? { agreementPending: true } : {}),
               openQuestions: t.questions.filter((q) => !q.answer).length,
               updatedAt: t.updatedAt,
             })),
@@ -479,7 +481,7 @@ export function createMechanicsMcp(ctx: MechanicsMcpContext): { factory: McpServ
       "claim_task",
       {
         title: "Claim a workbench task",
-        description: "Mark a task as `working` so the owner sees live in the browser UI that an agent has picked it up. Refuses done/cancelled tasks or tasks already claimed by another agent unless `force: true`.",
+        description: "Mark a task as `working` so the owner sees live in the browser UI that an agent has picked it up. Refuses done/cancelled tasks (unless `agreementPending` is true) or tasks already claimed by another agent unless `force: true`.",
         inputSchema: z.object({
           taskId: z.string(),
           agent: z.string().optional().describe("Agent name/label to display on the wall."),
@@ -584,8 +586,9 @@ export function createMechanicsMcp(ctx: MechanicsMcpContext): { factory: McpServ
             ...(pr !== undefined ? { pr } : {}),
             ...(agent !== undefined ? { agent } : {}),
           })
-          if (onRefresh) await onRefresh({ fetch: false })
-          else store.requestRefresh({ fetch: false })
+          const shouldFetch = pr !== undefined || task.pr !== undefined || task.delivery === "draft-pr"
+          if (onRefresh) await onRefresh({ fetch: shouldFetch })
+          else store.requestRefresh({ fetch: shouldFetch })
           return textResult(task, `Completed ${task.id}.`)
         } catch (e) {
           return errResult((e as Error).message)
@@ -708,27 +711,46 @@ export function createMechanicsMcp(ctx: MechanicsMcpContext): { factory: McpServ
       "work_on_next_task",
       {
         title: "Work on the next workbench task",
-        description: "Pick up the next queued task (or a specific taskId) from the mechanics wall and work on it end to end.",
+        description: "Pick up the next queued task or pending PR agreement (or a specific taskId) from the mechanics wall and work on it end to end.",
         argsSchema: z.object({
-          taskId: z.string().optional().describe("Specific task id to work on; defaults to the oldest queued task."),
+          taskId: z.string().optional().describe("Specific task id to work on; defaults to the oldest queued task or pending PR agreement."),
         }),
       },
       async ({ taskId }) => {
         store.touchMcpClient()
-        const task = taskId ? store.getTask(taskId) : [...store.listTasks({ status: ["queued"] })].reverse()[0]
-        const text = task
-          ? [
-              `Work on workbench task \`${task.id}\` (${task.intent}, delivery: ${task.delivery}): **${task.title}**.`,
-              `1. Call \`claim_task\` with \`taskId: "${task.id}"\`.`,
-              `2. Read the referenced mechanics (${task.notes.join(", ") || "see prompt"}) and their dependencies/plans with \`get_mechanic\` and \`get_plan\`.`,
-              `3. Follow the task instructions below:`,
-              "",
-              task.prompt,
-              "",
-              `4. If anything is ambiguous, call \`ask_question\` on \`${task.id}\` with concise options and wait for the owner's answer.`,
-              `5. Run \`check_mechanics\` (and the project's tests/build if you changed code), then call \`complete_task\` with your summary and changed mechanic ids.`,
-            ].join("\n")
-          : "There are currently no queued workbench tasks. Call `list_tasks` to check waiting/active tasks or `get_overview` to inspect the project."
+        const allOldestFirst = [...store.listTasks()].reverse()
+        const task = taskId
+          ? store.getTask(taskId)
+          : (allOldestFirst.find((t) => t.status === "queued") ??
+            allOldestFirst.find((t) => t.agreementPending && t.status !== "cancelled"))
+        let text: string
+        if (!task) {
+          text =
+            "There are currently no queued workbench tasks or pending PR agreements. Call `list_tasks` to check waiting/active tasks or `get_overview` to inspect the project."
+        } else if (task.agreementPending && task.agreedAt) {
+          const prLabel =
+            task.pr !== undefined ? `pull request #${task.pr}` : task.branch ? `branch \`${task.branch}\`` : "the draft pull request"
+          const agreedNote = [...task.updates].reverse().find((u) => u.kind === "agreed")?.message
+          text = [
+            `The owner agreed to workbench task \`${task.id}\` (**${task.title}**) on **${task.agreedAt}**.`,
+            `1. Call \`claim_task\` with \`taskId: "${task.id}"\`.`,
+            `2. Add \`Agreed: ${task.agreedAt}\` on its own line right under \`## Answers to comments\` in the description of ${prLabel} (and follow the agreement rules: ready/merge doc-only notes that need no code, or keep live-mechanic edits as a draft until built with code).`,
+            ...(agreedNote ? [`   Owner note: ${agreedNote}`] : []),
+            `3. Run \`check_mechanics\` if you changed files, then call \`complete_task\` on \`${task.id}\` (passing \`pr\` if opened/updated) so the wall fetches the updated PR and clears the pending agreement.`,
+          ].join("\n")
+        } else {
+          text = [
+            `Work on workbench task \`${task.id}\` (${task.intent}, delivery: ${task.delivery}): **${task.title}**.`,
+            `1. Call \`claim_task\` with \`taskId: "${task.id}"\`.`,
+            `2. Read the referenced mechanics (${task.notes.join(", ") || "see prompt"}) and their dependencies/plans with \`get_mechanic\` and \`get_plan\`.`,
+            `3. Follow the task instructions below:`,
+            "",
+            task.prompt,
+            "",
+            `4. If anything is ambiguous, call \`ask_question\` on \`${task.id}\` with concise options and wait for the owner's answer.`,
+            `5. Run \`check_mechanics\` (and the project's tests/build if you changed code), then call \`complete_task\` with your summary and changed mechanic ids.`,
+          ].join("\n")
+        }
         return { messages: [{ role: "user", content: { type: "text", text } }] }
       },
     )

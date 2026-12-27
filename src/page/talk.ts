@@ -207,6 +207,7 @@ export type TaskView = {
   pr?: number
   changed?: string[]
   agreedAt?: string
+  agreementPending?: boolean
   questions: TaskQuestionView[]
   updates: TaskUpdateView[]
 }
@@ -467,13 +468,31 @@ export function composeWorkPrompt(
 
   if (intent === "draft" && delivery === "draft-pr" && remarks.length > 0) {
     const base = taskOf(P, remarks)
+    const commentedNotes = new Set(remarks.flatMap((r) => (r.note !== undefined ? [r.note] : [])))
+    const extraNotes = input.notes.filter((id) => id && !commentedNotes.has(id))
+    const extraNotesBlock =
+      extraNotes.length > 0
+        ? `\nAlso consider these related mechanics:\n${extraNotes
+            .map((id) => {
+              const m = P.mechanics[id]
+              return `- ${m?.name ?? id} (${P.folder}/${id}.md${m ? `, state: ${m.state}` : ""})`
+            })
+            .join("\n")}\n`
+        : ""
     const extra = instructions ? `\nAdditional instructions:\n${quotedLines(instructions)}\n` : ""
-    return { title, prompt: `${base}${extra}`, notes, items }
+    const workbenchFooter =
+      "\nWorkbench steps:\n- Run `check_mechanics` before opening or updating the draft pull request.\n- Ask clarifying questions via `ask_question` if needed, and call `complete_task` with your summary, changed mechanic ids, and the draft pull request number (`pr`) when ready.\n"
+    return { title, prompt: `${base}${extraNotesBlock}${extra}${workbenchFooter}`, notes, items }
   }
 
+  const isReadOnly = intent === "review" || intent === "ask"
   const lines: string[] = []
   lines.push(`Project: ${P.title}${P.repo !== undefined ? ` (${P.repo})` : ""}`)
-  lines.push(`Task: ${intentTitle[intent]} (delivery: ${delivery === "draft-pr" ? "open a draft pull request on a branch" : "work directly on the current branch"})`)
+  lines.push(
+    isReadOnly
+      ? `Task: ${intentTitle[intent]}`
+      : `Task: ${intentTitle[intent]} (delivery: ${delivery === "draft-pr" ? "open a draft pull request on a branch" : "work directly on the current branch"})`,
+  )
   if (notes.length > 0) {
     lines.push("")
     lines.push("Referenced mechanics:")
@@ -516,14 +535,22 @@ export function composeWorkPrompt(
   } else {
     lines.push("- Answer the owner's question or explore design trade-offs concisely without editing files unless asked.")
   }
-  if (delivery === "draft-pr") {
-    lines.push("- Work on a branch and open (or update) a draft pull request for review before merging.")
-  } else {
-    lines.push("- Apply changes directly on the current branch so the owner can inspect them in the live local map.")
+  if (!isReadOnly) {
+    if (delivery === "draft-pr") {
+      lines.push("- Work on a branch and open (or update) a draft pull request for review before merging.")
+    } else {
+      lines.push("- Apply changes directly on the current branch so the owner can inspect them in the live local map.")
+    }
+    lines.push("- Leave the roadmap's order to the owner.")
   }
-  lines.push("- Leave the roadmap's order to the owner.")
   lines.push("- Ask concise clarifying questions via `ask_question` if anything is ambiguous.")
-  lines.push("- Run `check_mechanics` before finishing, then report your summary and changed mechanic ids via `complete_task`.")
+  if (intent === "ask") {
+    lines.push("- Report your answer concisely via `complete_task`.")
+  } else if (intent === "review") {
+    lines.push("- Run `check_mechanics` if relevant, then report your review findings via `complete_task`.")
+  } else {
+    lines.push("- Run `check_mechanics` before finishing, then report your summary and changed mechanic ids via `complete_task`.")
+  }
 
   return { title, prompt: lines.join("\n"), notes, items }
 }

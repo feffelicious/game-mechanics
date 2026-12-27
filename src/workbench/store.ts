@@ -48,6 +48,17 @@ export function defaultDeliveryFor(intent: TaskIntent): TaskDelivery {
   return intent === "draft" || intent === "plan" ? "draft-pr" : "direct"
 }
 
+/** Mechanic ids that agreeing to a task stamps locally with `agreed: YYYY-MM-DD` on disk. */
+export function localStampTargets(task: {
+  intent: TaskIntent
+  delivery: TaskDelivery
+  pr?: number
+  changed?: string[]
+}): string[] {
+  if ((task.intent !== "draft" && task.intent !== "plan") || task.delivery !== "direct" || task.pr !== undefined) return []
+  return [...new Set((task.changed ?? []).filter((id) => /^[a-z0-9][a-z0-9-]*$/i.test(id)))]
+}
+
 export type TaskItem = {
   note?: string
   name?: string
@@ -97,6 +108,8 @@ export type WorkbenchTask = {
   pr?: number
   changed?: string[]
   agreedAt?: string
+  /** True when the owner agreed to a PR / draft-pr task and an agent still needs to record `Agreed: YYYY-MM-DD` on the PR. */
+  agreementPending?: boolean
   questions: TaskQuestion[]
   updates: TaskUpdate[]
 }
@@ -118,6 +131,8 @@ export type WorkbenchData = {
   talk?: unknown
   /** Last ISO timestamp when an MCP client called a tool, read a resource, or subscribed/polled for events. */
   mcpLastSeenAt?: string
+  /** Last ISO timestamp when an active SEP-3415 MCP Events subscriber checked for events. */
+  mcpEventLastSeenAt?: string
   /** Cross-process refresh request timestamp (written by `mechanics mcp`'s `refresh_wall`, consumed by `mechanics serve`). */
   refreshRequestedAt?: string
   refreshFetch?: boolean
@@ -135,11 +150,21 @@ export class WorkbenchCorruptError extends Error {
 const MAX_TASKS = 200
 const MAX_EVENTS = 500
 const LOCK_TIMEOUT_MS = 5_000
-const STALE_LOCK_MS = 10_000
+const STALE_LOCK_MS = 3_000
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
 const sleepSync = (ms: number) => {
   Atomics.wait(SLEEP_BUF, 0, 0, Math.max(1, Math.round(ms)))
+}
+
+function isPidDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH"
+  }
 }
 
 const empty = (): WorkbenchData => ({ version: 1, nextSeq: 1, tasks: [], events: [] })
@@ -164,6 +189,7 @@ function parseDataStrict(raw: string, file: string): WorkbenchData {
     events: Array.isArray(o.events) ? o.events.slice(-MAX_EVENTS) : [],
     ...(o.talk !== undefined ? { talk: o.talk } : {}),
     ...(typeof o.mcpLastSeenAt === "string" ? { mcpLastSeenAt: o.mcpLastSeenAt } : {}),
+    ...(typeof o.mcpEventLastSeenAt === "string" ? { mcpEventLastSeenAt: o.mcpEventLastSeenAt } : {}),
     ...(typeof o.refreshRequestedAt === "string" ? { refreshRequestedAt: o.refreshRequestedAt } : {}),
     ...(typeof o.refreshFetch === "boolean" ? { refreshFetch: o.refreshFetch } : {}),
   }
@@ -202,6 +228,8 @@ export class WorkbenchStore {
   private readonly listeners = new Set<() => void>()
   private lastTouchWriteMs = 0
   private lastTouchMemoryMs = 0
+  private lastEventTouchWriteMs = 0
+  private lastEventTouchMemoryMs = 0
 
   constructor(dir: string) {
     this.file = join(dir, "workbench.json")
@@ -231,7 +259,18 @@ export class WorkbenchStore {
         if (code !== "EEXIST") throw e
         try {
           const st = statSync(this.lockFile)
-          if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+          const age = Date.now() - st.mtimeMs
+          let deadOwner = false
+          if (age >= 50) {
+            try {
+              const raw = readFileSync(this.lockFile, "utf8")
+              const ownerPid = Number(raw.split(/\r?\n/)[0]?.trim())
+              deadOwner = ownerPid > 0 && ownerPid !== process.pid && isPidDead(ownerPid)
+            } catch {
+              // lock disappeared or unreadable
+            }
+          }
+          if (deadOwner || age > STALE_LOCK_MS) {
             try {
               unlinkSync(this.lockFile)
             } catch {
@@ -343,7 +382,7 @@ export class WorkbenchStore {
     const sigOf = (): string | undefined => {
       try {
         const d = this.read()
-        return `${d.nextSeq}|${d.refreshRequestedAt ?? ""}|${d.mcpLastSeenAt ?? ""}|${d.tasks.map((t) => `${t.id}:${t.updatedAt}`).join(",")}`
+        return `${d.nextSeq}|${d.refreshRequestedAt ?? ""}|${d.mcpLastSeenAt ?? ""}|${d.mcpEventLastSeenAt ?? ""}|${d.tasks.map((t) => `${t.id}:${t.updatedAt}`).join(",")}`
       } catch {
         return undefined
       }
@@ -379,7 +418,7 @@ export class WorkbenchStore {
     }
   }
 
-  // ── MCP client heartbeat & cross-process refresh signal ──────────────────────────────────────────────────────────
+  // ── MCP client & event-subscriber heartbeats + cross-process refresh signal ──────────────────────────────────────
   touchMcpClient(nowMs = Date.now()) {
     this.lastTouchMemoryMs = nowMs
     // Throttle disk writes to at most once every 5s so frequent polls stay cheap.
@@ -398,6 +437,29 @@ export class WorkbenchStore {
     if (this.lastTouchMemoryMs > 0 && nowMs - this.lastTouchMemoryMs <= windowMs) return true
     try {
       const ts = this.read().mcpLastSeenAt
+      return ts !== undefined && nowMs - Date.parse(ts) <= windowMs
+    } catch {
+      return false
+    }
+  }
+
+  touchEventSubscriber(nowMs = Date.now()) {
+    this.lastEventTouchMemoryMs = nowMs
+    if (nowMs - this.lastEventTouchWriteMs < 3_000) return
+    this.lastEventTouchWriteMs = nowMs
+    try {
+      this.mutate((data) => {
+        data.mcpEventLastSeenAt = new Date(nowMs).toISOString()
+      })
+    } catch {
+      // Never break an event check if disk is busy or corrupted.
+    }
+  }
+
+  hasActiveEventSubscriber(windowMs = 15_000, nowMs = Date.now()): boolean {
+    if (this.lastEventTouchMemoryMs > 0 && nowMs - this.lastEventTouchMemoryMs <= windowMs) return true
+    try {
+      const ts = this.read().mcpEventLastSeenAt
       return ts !== undefined && nowMs - Date.parse(ts) <= windowMs
     } catch {
       return false
@@ -505,8 +567,11 @@ export class WorkbenchStore {
     return this.mutate((data) => {
       const task = data.tasks.find((t) => t.id === id)
       if (!task) throw new Error(`Task "${id}" not found.`)
-      if (task.status === "done" || task.status === "cancelled") {
-        throw new Error(`Cannot claim task "${id}" because it is already ${task.status}.`)
+      if (task.status === "cancelled") {
+        throw new Error(`Cannot claim task "${id}" because it is already cancelled.`)
+      }
+      if (task.status === "done" && !task.agreementPending) {
+        throw new Error(`Cannot claim task "${id}" because it is already done.`)
       }
       const nextAgent = input.agent?.trim() || undefined
       if (task.status === "working" && !input.force) {
@@ -540,8 +605,14 @@ export class WorkbenchStore {
     return this.mutate((data) => {
       const task = data.tasks.find((t) => t.id === id)
       if (!task) throw new Error(`Task "${id}" not found.`)
+      if (task.status === "cancelled") {
+        throw new Error(`Cannot update cancelled task "${id}".`)
+      }
       const now = new Date().toISOString()
-      if (input.status !== undefined) task.status = input.status
+      if (input.status !== undefined) {
+        task.status = input.status
+        if (input.status === "done") delete task.agreementPending
+      }
       if (input.summary !== undefined) task.summary = input.summary
       if (input.branch !== undefined) task.branch = input.branch
       if (input.pr !== undefined) task.pr = input.pr
@@ -627,6 +698,7 @@ export class WorkbenchStore {
       const now = new Date().toISOString()
       if (options.cancel) {
         task.status = "cancelled"
+        delete task.agreementPending
         this.releaseRemarksOnCancel(data, task.remarkIds)
       } else if (options.reopen || task.status === "done" || task.status === "waiting_for_human") {
         task.status = "queued"
@@ -654,8 +726,13 @@ export class WorkbenchStore {
     return this.mutate((data) => {
       const task = data.tasks.find((t) => t.id === taskId)
       if (!task) throw new Error(`Task "${taskId}" not found.`)
+      if (task.status === "cancelled") throw new Error(`Cannot agree to cancelled task "${taskId}".`)
       const now = new Date().toISOString()
       task.agreedAt = on
+      const needsPrStamp =
+        (task.intent === "draft" || task.intent === "plan" || task.intent === "build") &&
+        (task.pr !== undefined || task.delivery === "draft-pr")
+      if (needsPrStamp) task.agreementPending = true
       task.updatedAt = now
       task.updates.push({ at: now, by: "human", kind: "agreed", message: message?.trim() || `Agreed on ${on}.` })
       const event = this.pushEvent(

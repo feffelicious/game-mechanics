@@ -24,7 +24,7 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
   let http: HttpServer
   let mcpClose: () => Promise<void>
   let url: URL
-  let refreshCalls = 0
+  let refreshCalls: { fetch?: boolean }[] = []
 
   beforeAll(async () => {
     game = hopper()
@@ -33,8 +33,8 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
       root: game.root,
       folder: "docs/mechanics",
       store,
-      onRefresh: () => {
-        refreshCalls++
+      onRefresh: (opts) => {
+        refreshCalls.push(opts ?? {})
       },
       eventsOptions: { checkIntervalMs: 40, defaultNextPollMs: 100, heartbeatMs: 10_000 },
     })
@@ -128,7 +128,7 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
     }
   })
 
-  it("delivers filtered push/poll events, enforces claim_task guards, and runs refresh_wall via server", async () => {
+  it("delivers filtered push/poll events, fetches PRs on complete_task, and routes agreed PRs via work_on_next_task", async () => {
     const events = new EventsClientExtension({ pollIntervalFloorMs: 50 })
     const client = new Client({ name: "test-agent", version: "1.0.0" }, { versionNegotiation: { mode: "auto" }, extensions: [events] })
     await client.connect(new StreamableHTTPClientTransport(url))
@@ -140,7 +140,7 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
       })
       expect(sub.deliveryMode).toBe("push")
 
-      store.createTask({ intent: "build", title: "Build jump", notes: ["jump"], prompt: "Build it." })
+      const { task: buildTask } = store.createTask({ intent: "build", title: "Build jump", notes: ["jump"], prompt: "Build it." })
       const { task } = store.createTask({ intent: "plan", title: "Plan ice", notes: ["ice"], prompt: "Plan ice." })
 
       const received = await Promise.race([
@@ -191,10 +191,31 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
       ])
       expect(ansEvent?.data.answer).toBe("Yes")
 
-      const beforeRefresh = refreshCalls
-      await client.callTool({ name: "complete_task", arguments: { taskId: task.id, summary: "Drafted plan for ice.", changed: ["ice"] } })
+      // Direct non-PR task completes with fetch: false.
+      await client.callTool({ name: "complete_task", arguments: { taskId: buildTask.id, summary: "Built jump." } })
+      expect(refreshCalls.at(-1)).toEqual({ fetch: false })
+
+      // Draft PR task completes with fetch: true so the newly opened PR appears immediately.
+      await client.callTool({
+        name: "complete_task",
+        arguments: { taskId: task.id, summary: "Drafted plan for ice.", changed: ["ice"], pr: 42 },
+      })
       expect(store.getTask(task.id)?.status).toBe("done")
-      expect(refreshCalls).toBe(beforeRefresh + 1)
+      expect(refreshCalls.at(-1)).toEqual({ fetch: true })
+
+      // Agreeing to PR #42 sets agreementPending -> work_on_next_task picks it up with stamping instructions!
+      store.agreeTask(task.id, "2026-02-12")
+      const agreePrompt = await client.getPrompt({ name: "work_on_next_task" })
+      const agreeText = (agreePrompt.messages[0]?.content as { text: string }).text
+      expect(agreeText).toContain("Agreed: 2026-02-12")
+      expect(agreeText).toContain("pull request #42")
+
+      // Agent claims and completes the pending PR agreement -> clears agreementPending and fetches PRs.
+      const claimAgreed = await client.callTool({ name: "claim_task", arguments: { taskId: task.id, agent: "other-bot" } })
+      expect(claimAgreed.isError).not.toBe(true)
+      await client.callTool({ name: "complete_task", arguments: { taskId: task.id, summary: "Stamped Agreed: 2026-02-12 on PR #42." } })
+      expect(store.getTask(task.id)?.agreementPending).toBeUndefined()
+      expect(refreshCalls.at(-1)).toEqual({ fetch: true })
 
       const refreshed = jsonOf<{ refreshed: boolean; via: string }>(await client.callTool({ name: "refresh_wall", arguments: { fetch: false } }))
       expect(refreshed).toMatchObject({ refreshed: true, via: "server" })
@@ -319,12 +340,55 @@ describe("workbench server integration (agreed stamping, agentConnected, disk me
     game.end()
   })
 
-  it("reports honest agentConnected status and stamps agreed date on local/direct tasks", async () => {
-    // Before any MCP client calls /mcp, agentConnected is false.
-    const beforeTasks = (await (await fetch(`${srv.url}/api/tasks`)).json()) as { agentConnected: boolean }
+  it("separates agentConnected from eventSubscriberActive and stamps agreed only on direct draft/plan changed mechanics", async () => {
+    // Before any MCP client calls /mcp, both agentConnected and eventSubscriberActive are false.
+    const beforeTasks = (await (await fetch(`${srv.url}/api/tasks`)).json()) as {
+      agentConnected: boolean
+      eventSubscriberActive: boolean
+    }
     expect(beforeTasks.agentConnected).toBe(false)
+    expect(beforeTasks.eventSubscriberActive).toBe(false)
 
-    // Create a local direct task for `ice`.
+    // 1. A `review` task touching `ghost` must NOT stamp agreed on disk when marked done.
+    const revCreated = (await (
+      await fetch(`${srv.url}/api/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intent: "review", delivery: "direct", title: "Review ghost", notes: ["ghost"], prompt: "Review it." }),
+      })
+    ).json()) as { task: { id: string } }
+    srv.store.completeTask(revCreated.task.id, { summary: "Looks fine.", changed: ["ghost"] })
+    const revAgreed = (await (
+      await fetch(`${srv.url}/api/tasks/${revCreated.task.id}/agree`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on: "2026-02-12" }),
+      })
+    ).json()) as { stamped: string[] }
+    expect(revAgreed.stamped).toEqual([])
+    expect(readFileSync(join(game.root, "docs/mechanics/ghost.md"), "utf8")).not.toContain("agreed: 2026-02-12")
+
+    // 2. A `draft-pr` task with a branch (and no pr yet) must NOT stamp local files and MUST mark agreementPending.
+    const prTask = (await (
+      await fetch(`${srv.url}/api/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intent: "plan", delivery: "draft-pr", title: "Plan ghost", notes: ["ghost"], prompt: "Plan ghost." }),
+      })
+    ).json()) as { task: { id: string } }
+    srv.store.completeTask(prTask.task.id, { summary: "Opened branch.", branch: "plan/ghost", changed: ["ghost"] })
+    const prAgreed = (await (
+      await fetch(`${srv.url}/api/tasks/${prTask.task.id}/agree`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on: "2026-02-12" }),
+      })
+    ).json()) as { stamped: string[]; task: { agreementPending?: boolean } }
+    expect(prAgreed.stamped).toEqual([])
+    expect(prAgreed.task.agreementPending).toBe(true)
+    expect(readFileSync(join(game.root, "docs/mechanics/ghost.md"), "utf8")).not.toContain("agreed: 2026-02-12")
+
+    // 3. A direct `plan` task with notes ["ice", "run"] where agent only changed ["ice"] stamps ONLY `ice` (not `run`).
     const createdRes = await fetch(`${srv.url}/api/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -332,16 +396,17 @@ describe("workbench server integration (agreed stamping, agentConnected, disk me
         intent: "plan",
         delivery: "direct",
         title: "Plan ice directly",
-        notes: ["ice"],
+        notes: ["ice", "run"],
         remarkIds: ["rm1"],
         prompt: "Write a plan for ice directly.",
       }),
     })
     expect(createdRes.status).toBe(201)
-    const created = (await createdRes.json()) as { task: { id: string }; agentConnected: boolean }
+    const created = (await createdRes.json()) as { task: { id: string }; agentConnected: boolean; eventSubscriberActive: boolean }
     expect(created.agentConnected).toBe(false)
+    expect(created.eventSubscriberActive).toBe(false)
+    srv.store.completeTask(created.task.id, { summary: "Wrote ice plan.", changed: ["ice"] })
 
-    // Agreeing a direct (non-PR) task stamps `agreed: 2026-02-12` into docs/mechanics/ice.md on disk!
     const agreeRes = await fetch(`${srv.url}/api/tasks/${created.task.id}/agree`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -352,14 +417,32 @@ describe("workbench server integration (agreed stamping, agentConnected, disk me
     expect(agreed.stamped).toEqual(["ice"])
     expect(agreed.overview?.mechanics["ice"]?.agreed).toBe("2026-02-12")
     expect(readFileSync(join(game.root, "docs/mechanics/ice.md"), "utf8")).toContain("agreed: 2026-02-12")
+    expect(readFileSync(join(game.root, "docs/mechanics/run.md"), "utf8")).not.toContain("agreed: 2026-02-12")
 
-    // Once an MCP client talks to /mcp, agentConnected becomes true.
-    const client = new Client({ name: "probe", version: "1.0.0" })
+    // Calling a regular MCP tool sets agentConnected=true while eventSubscriberActive stays FALSE!
+    const events = new EventsClientExtension({ pollIntervalFloorMs: 50 })
+    const client = new Client({ name: "probe", version: "1.0.0" }, { versionNegotiation: { mode: "auto" }, extensions: [events] })
     await client.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)))
     try {
       await client.callTool({ name: "list_tasks", arguments: {} })
-      const afterTasks = (await (await fetch(`${srv.url}/api/tasks`)).json()) as { agentConnected: boolean }
-      expect(afterTasks.agentConnected).toBe(true)
+      const afterTool = (await (await fetch(`${srv.url}/api/tasks`)).json()) as {
+        agentConnected: boolean
+        eventSubscriberActive: boolean
+      }
+      expect(afterTool.agentConnected).toBe(true)
+      expect(afterTool.eventSubscriberActive).toBe(false)
+
+      // Subscribing to SEP-3415 events turns eventSubscriberActive=true!
+      const sub = await events.subscribe({ name: "task.created", delivery: "push" })
+      try {
+        const afterSub = (await (await fetch(`${srv.url}/api/tasks`)).json()) as {
+          agentConnected: boolean
+          eventSubscriberActive: boolean
+        }
+        expect(afterSub.eventSubscriberActive).toBe(true)
+      } finally {
+        await sub.cancel()
+      }
     } finally {
       await client.close()
     }

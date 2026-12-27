@@ -193,9 +193,9 @@ function begunOn(s: Shown, which: (b: Begun, key: string) => boolean): Group | f
 /** The drafts that wait for the owner. One that is agreed to waits for its agent. */
 export const draftsToRead = (P: Overview) => P.changes.filter((c) => c.answers && c.answers.agreed === undefined)
 
-/** Whether a workbench task stays in the active list (running, waiting for an answer, or finished & not yet agreed/acknowledged). */
-export const isActiveWorkTask = (t: { status: string; agreedAt?: string }) =>
-  t.status === "queued" || t.status === "working" || t.status === "waiting_for_human" || (t.status === "done" && !t.agreedAt)
+/** Whether a workbench task stays in the active list (running, waiting for an answer, finished & not yet agreed, or awaiting PR agreement stamp). */
+export const isActiveWorkTask = (t: { status: string; agreedAt?: string; agreementPending?: boolean }) =>
+  t.status === "queued" || t.status === "working" || t.status === "waiting_for_human" || (t.status === "done" && !t.agreedAt) || !!t.agreementPending
 
 // ── The list of comments (and unified tasks in live workbench mode) ─────────────────────────────────────────────────
 function talkPanel(s: Shown, today: string): Panel {
@@ -287,6 +287,13 @@ function talkPanel(s: Shown, today: string): Panel {
     const openQs = activeTasks.reduce((n, t) => n + t.questions.filter((q) => !q.answer).length, 0)
     const running = activeTasks.filter((t) => t.status !== "done").length
     const ready = activeTasks.filter((t) => t.status === "done").length
+    const excluded = new Set(live.composer.excludedRemarks)
+    const includedCount = unsent.filter((r) => !excluded.has(r.id)).length
+    const ownSelectable = (r: Remark): Group => ({
+      id: r.id,
+      ...headed(s, r),
+      said: [{ ...saidBy(s, r, onDraft(r)), include: !excluded.has(r.id) }],
+    })
     const wbTitle =
       openQs > 0
         ? `${some(openQs, "question", "questions")} waiting`
@@ -297,9 +304,11 @@ function talkPanel(s: Shown, today: string): Panel {
             : ready > 0
               ? `${some(ready, "finished task", "finished tasks")} to review`
               : "Comments & tasks"
-    const wbMeta = live.agentConnected
-      ? "Agent connected via MCP. Send comments, plans, or build tasks straight from here."
-      : "No agent connected yet. Queue work here, then run work_on_next_task in your MCP agent."
+    const wbMeta = live.eventSubscriberActive
+      ? "Live agent subscribed via MCP Events. Send tasks and answers straight from here."
+      : live.agentConnected
+        ? "MCP agent connected. Queue tasks here, then run work_on_next_task in your agent."
+        : "No agent connected yet. Queue work here, then run work_on_next_task in your MCP agent."
     return {
       title: wbTitle,
       meta: wbMeta,
@@ -312,9 +321,15 @@ function talkPanel(s: Shown, today: string): Panel {
         activeTasks.length > 0 && { id: "wb-active-tasks", title: activeTasks.length === 1 ? "Active task" : `Active tasks (${activeTasks.length})` },
         unsent.length > 0 && {
           title: `Unsent comments (${unsent.length})`,
-          text: [x("Bundled into the task below when you send or copy.")],
+          text: [
+            x(
+              includedCount === unsent.length
+                ? "Checked comments are bundled into the task below when you send or copy."
+                : `${includedCount} of ${unsent.length} checked for the task below. Toggle any comment to include or leave it out.`,
+            ),
+          ],
         },
-        ...unsent.map(own),
+        ...unsent.map(ownSelectable),
         { id: "wb-composer", title: "Send to an agent", look: "ruled" },
         lost,
         away.length > 0 && {

@@ -22,7 +22,10 @@ function fill(el: Element, next: Drawn) {
     if (name.startsWith("on")) (el as unknown as Record<string, unknown>)[name] = value ?? null
     else if (name === "value") {
       if (el.tagName === "SELECT") selectValue = value === undefined ? "" : String(value)
+      else if (el.tagName === "OPTION") el.setAttribute("value", value === undefined ? "" : String(value))
       else if ((el as HTMLInputElement).value !== value) (el as HTMLInputElement).value = String(value)
+    } else if (name === "checked") {
+      if ((el as HTMLInputElement).checked !== Boolean(value)) (el as HTMLInputElement).checked = Boolean(value)
     } else if (value === was[name]) continue
     else if (value === undefined || value === false) el.removeAttribute(name)
     else el.setAttribute(name, value === true ? "" : String(value))

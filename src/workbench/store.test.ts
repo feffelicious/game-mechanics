@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
-import { WorkbenchCorruptError, WorkbenchStore, defaultDeliveryFor } from "./store.ts"
+import { WorkbenchCorruptError, WorkbenchStore, defaultDeliveryFor, localStampTargets } from "./store.ts"
 
 const execFileAsync = promisify(execFile)
 
@@ -30,9 +30,19 @@ describe("WorkbenchStore", () => {
     expect(store.createTask({ intent: "plan", title: "Plan ice", prompt: "Plan it." }).task.delivery).toBe("draft-pr")
     expect(store.createTask({ intent: "build", title: "Build ice", prompt: "Build it." }).task.delivery).toBe("direct")
     expect(store.createTask({ intent: "plan", delivery: "direct", title: "Quick plan", prompt: "Direct." }).task.delivery).toBe("direct")
+
+    // Only direct draft/plan tasks without a PR stamp their agent-reported changed mechanics locally.
+    expect(localStampTargets({ intent: "plan", delivery: "direct", changed: ["ice", "climb"] })).toEqual(["ice", "climb"])
+    expect(localStampTargets({ intent: "draft", delivery: "direct", changed: ["ice"] })).toEqual(["ice"])
+    expect(localStampTargets({ intent: "plan", delivery: "direct" })).toEqual([])
+    expect(localStampTargets({ intent: "plan", delivery: "draft-pr", changed: ["ice"] })).toEqual([])
+    expect(localStampTargets({ intent: "plan", delivery: "direct", pr: 42, changed: ["ice"] })).toEqual([])
+    expect(localStampTargets({ intent: "review", delivery: "direct", changed: ["ice"] })).toEqual([])
+    expect(localStampTargets({ intent: "ask", delivery: "direct", changed: ["ice"] })).toEqual([])
+    expect(localStampTargets({ intent: "build", delivery: "direct", changed: ["ice"] })).toEqual([])
   })
 
-  it("tracks task lifecycle, questions, answers, agreement, and cursor-based events", () => {
+  it("tracks task lifecycle, questions, answers, agreementPending, and cursor-based events", () => {
     const { store } = makeStore()
 
     const initial = store.queryEvents({ cursor: null })
@@ -74,9 +84,18 @@ describe("WorkbenchStore", () => {
     expect(done.status).toBe("done")
     expect(done.pr).toBe(42)
 
+    // Agreeing a PR / draft-pr task marks agreementPending so an agent can claim and stamp Agreed: YYYY-MM-DD.
     const { task: agreed, event: agreeEv } = store.agreeTask(task.id, "2026-02-12", "Looks good!")
     expect(agreed.agreedAt).toBe("2026-02-12")
+    expect(agreed.agreementPending).toBe(true)
     expect(agreeEv.name).toBe("task.agreed")
+
+    const reclaimed = store.claimTask(task.id, { agent: "claude" })
+    expect(reclaimed.status).toBe("working")
+    expect(reclaimed.agreementPending).toBe(true)
+    const cleared = store.completeTask(task.id, { summary: "Recorded Agreed: 2026-02-12 on PR #42." })
+    expect(cleared.status).toBe("done")
+    expect(cleared.agreementPending).toBeUndefined()
 
     const page1 = store.queryEvents({ cursor: "0", maxEvents: 2 })
     expect(page1.events.map((e) => e.name)).toEqual(["task.created", "question.answered"])
@@ -87,7 +106,7 @@ describe("WorkbenchStore", () => {
     expect(page2.hasMore).toBe(false)
   })
 
-  it("enforces claimTask state transitions and rejects double-claiming without force", () => {
+  it("enforces claimTask state transitions and refuses updates/completion on cancelled tasks", () => {
     const { store } = makeStore()
     const { task } = store.createTask({ intent: "build", title: "Build climb", notes: ["climb"], prompt: "Build it." })
 
@@ -102,15 +121,23 @@ describe("WorkbenchStore", () => {
     // With force: true, takeover succeeds.
     expect(store.claimTask(task.id, { agent: "agent-b", force: true }).agent).toBe("agent-b")
 
-    // Completed tasks cannot be re-claimed (even with force).
+    // Completed tasks cannot be re-claimed (even with force) unless agreementPending is set.
     store.completeTask(task.id, { summary: "Done." })
     expect(() => store.claimTask(task.id, { agent: "agent-c", force: true })).toThrow(/already done/i)
 
-    // Cancelled tasks cannot be claimed or asked questions.
+    // Cancelled tasks cannot be claimed, asked questions, updated, completed, or agreed.
     const { task: t2 } = store.createTask({ intent: "ask", title: "Question", prompt: "Ask." })
     store.addFeedback(t2.id, "Never mind", { cancel: true })
     expect(() => store.claimTask(t2.id, { agent: "agent-a", force: true })).toThrow(/already cancelled/i)
     expect(() => store.askQuestion(t2.id, { question: "Still?" })).toThrow(/cancelled/i)
+    expect(() => store.updateTask(t2.id, { status: "working", message: "Still going" })).toThrow(/cancelled/i)
+    expect(() => store.completeTask(t2.id, { summary: "Resurrected" })).toThrow(/cancelled/i)
+    expect(() => store.agreeTask(t2.id, "2026-02-12")).toThrow(/cancelled/i)
+
+    // Human can still explicitly reopen a cancelled task via addFeedback({ reopen: true }).
+    const { task: reopened } = store.addFeedback(t2.id, "Actually do it", { reopen: true })
+    expect(reopened.status).toBe("queued")
+    expect(store.claimTask(t2.id, { agent: "agent-a" }).status).toBe("working")
   })
 
   it("releases linked remarkIds back to unsent in persisted talk when a task is cancelled", () => {
@@ -146,15 +173,40 @@ describe("WorkbenchStore", () => {
     expect(readFileSync(store.file, "utf8")).toBe(broken)
   })
 
-  it("tracks MCP client activity heartbeat and cross-process refresh signals", () => {
+  it("tracks MCP client activity separately from active event subscribers and cross-process refresh signals", () => {
     const { store } = makeStore()
     expect(store.hasActiveMcpClient(60_000, 10_000)).toBe(false)
+    expect(store.hasActiveEventSubscriber(15_000, 10_000)).toBe(false)
+
     store.touchMcpClient(10_000)
     expect(store.hasActiveMcpClient(60_000, 30_000)).toBe(true)
+    expect(store.hasActiveEventSubscriber(15_000, 12_000)).toBe(false)
     expect(store.hasActiveMcpClient(60_000, 90_000)).toBe(false)
+
+    store.touchEventSubscriber(20_000)
+    expect(store.hasActiveEventSubscriber(15_000, 30_000)).toBe(true)
+    expect(store.hasActiveEventSubscriber(15_000, 40_000)).toBe(false)
 
     const sig = store.requestRefresh({ fetch: true })
     expect(store.getRefreshSignal()).toEqual({ requestedAt: sig.requestedAt, fetch: true })
+  })
+
+  it("recovers promptly from a lockfile left behind by a crashed (dead-PID) process", async () => {
+    const { store } = makeStore()
+    // Spawn a short-lived process and wait for it to exit so its PID is guaranteed dead.
+    const { stdout } = await execFileAsync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"])
+    const deadPid = Number(stdout.trim())
+    expect(deadPid).toBeGreaterThan(0)
+
+    const lockPath = `${store.file}.lock`
+    writeFileSync(lockPath, `${deadPid}\n${Date.now()}\n`, "utf8")
+    const past = new Date(Date.now() - 200)
+    utimesSync(lockPath, past, past)
+
+    const started = Date.now()
+    const { task } = store.createTask({ intent: "ask", title: "After crash", prompt: "Recover." })
+    expect(Date.now() - started).toBeLessThan(1500)
+    expect(task.title).toBe("After crash")
   })
 
   it("preserves every write under multi-process concurrent mutations via lockfile", { timeout: 20_000 }, async () => {

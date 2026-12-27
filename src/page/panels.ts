@@ -60,12 +60,13 @@ export type Deed =
   | { do: "answerTask"; taskId: string; questionId: string; answer: string }
   | { do: "agreeTask"; taskId: string }
   | { do: "replyTask"; taskId: string; cancel?: boolean }
+  | { do: "toggleRemark"; id: string }
 /** `on`: one of a few to choose from, and whether it is chosen. */
 export type Act = { words: string; deed: Deed; on?: boolean }
 /** A place to write. `edit`: the comment that is being changed. */
 export type Field = { key: string; to: Target; words: string; label: string; button: string; edit?: string; closes?: boolean }
 /** A comment in its bubble, with whose it is and what can be done with it. */
-export type Said = { id?: string; lead?: string; words: string; acts?: Act[]; field?: Field }
+export type Said = { id?: string; lead?: string; words: string; acts?: Act[]; field?: Field; include?: boolean }
 
 export type Row = {
   name: string
@@ -130,6 +131,7 @@ export type LiveState = {
   connected: boolean
   mcpUrl?: string
   agentConnected?: boolean
+  eventSubscriberActive?: boolean
   tasks: TaskView[]
   composer: {
     intent: TaskIntentView
@@ -138,6 +140,7 @@ export type LiveState = {
     notes: string[]
     pull?: number
     instructions: string
+    excludedRemarks: string[]
   }
   answers: Record<string, string>
   replies: Record<string, string>

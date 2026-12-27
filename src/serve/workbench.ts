@@ -20,6 +20,7 @@ import {
   TASK_INTENTS,
   WorkbenchStore,
   defaultDeliveryFor,
+  localStampTargets,
   type TaskDelivery,
   type TaskIntent,
   type TaskItem,
@@ -67,6 +68,8 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
   let live: LiveServer | undefined
   let activeMcpStreams = 0
   const isAgentConnected = () => activeMcpStreams > 0 || store.hasActiveMcpClient()
+  const isEventSubscriberActive = () => store.hasActiveEventSubscriber()
+  const agentFlags = () => ({ agentConnected: isAgentConnected(), eventSubscriberActive: isEventSubscriberActive() })
 
   const { factory } = createMechanicsMcp({
     root: repo.root,
@@ -120,8 +123,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
 
       if (path === "/mcp") {
         store.touchMcpClient()
-        const isStream = method === "GET" || (req.headers.accept ?? "").includes("text/event-stream")
-        if (isStream) {
+        if (method === "GET") {
           activeMcpStreams++
           let done = false
           const dec = () => {
@@ -137,7 +139,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
       }
 
       if (method === "GET" && path === "/api/tasks") {
-        sendJson(200, { tasks: store.listTasks(), talk: store.getTalk() ?? null, agentConnected: isAgentConnected() })
+        sendJson(200, { tasks: store.listTasks(), talk: store.getTalk() ?? null, ...agentFlags() })
         return true
       }
 
@@ -181,7 +183,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
           prompt,
         })
         broadcast("tasks", { reason: "created", taskId: created.task.id })
-        sendJson(201, { ...created, agentConnected: isAgentConnected() })
+        sendJson(201, { ...created, ...agentFlags() })
         return true
       }
 
@@ -195,7 +197,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
           const answer = String(body["answer"] ?? "")
           const out = store.answerQuestion(taskId, questionId, answer)
           broadcast("tasks", { reason: "answered", taskId })
-          sendJson(200, { ...out, agentConnected: isAgentConnected() })
+          sendJson(200, { ...out, ...agentFlags() })
           return true
         }
         if (action === "agree") {
@@ -209,11 +211,9 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
           const out = store.agreeTask(taskId, on, message)
           const stamped: string[] = []
           let overview: ReturnType<typeof buildOverview> | undefined
-          if (existing.pr === undefined) {
-            // Direct/local task: stamp `agreed: YYYY-MM-DD` right into the affected mechanic files on disk.
-            const targets = [...new Set([...existing.notes, ...(existing.changed ?? [])])]
+          const targets = localStampTargets(existing)
+          if (targets.length > 0) {
             for (const noteId of targets) {
-              if (!/^[a-z0-9][a-z0-9-]*$/i.test(noteId)) continue
               if (!existsSync(join(repo.root, folder, `${noteId}.md`))) continue
               try {
                 const edited = setMechanicAgreed(repo.root, folder, noteId, on)
@@ -230,7 +230,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
             }
           }
           broadcast("tasks", { reason: "agreed", taskId })
-          sendJson(200, { ...out, stamped, ...(overview ? { overview } : {}), agentConnected: isAgentConnected() })
+          sendJson(200, { ...out, stamped, ...(overview ? { overview } : {}), ...agentFlags() })
           return true
         }
         if (action === "feedback") {
@@ -240,7 +240,7 @@ export async function startWorkbenchServer(options: WorkbenchOptions): Promise<W
             cancel: body["cancel"] === true,
           })
           broadcast("tasks", { reason: "feedback", taskId })
-          sendJson(200, { ...out, talk: store.getTalk() ?? null, agentConnected: isAgentConnected() })
+          sendJson(200, { ...out, talk: store.getTalk() ?? null, ...agentFlags() })
           return true
         }
       }
