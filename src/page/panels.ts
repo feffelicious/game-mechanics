@@ -2,7 +2,7 @@
 import type { Change, Compared, Mech, Overview, Step } from "../overview/types.ts"
 import { excerpt, paired, reworded, type Piece } from "./diff.ts"
 import { inState, saidOf, search } from "./find.ts"
-import { areaName, paintOf, side, type Layout, type Tile } from "./map.ts"
+import { areaName, mechAt, paintOf, side, type Layout, type Tile } from "./map.ts"
 import type { Talk, Target } from "./talk.ts"
 import {
   begins,
@@ -40,7 +40,9 @@ export type Parcel = { ids: string[] } | { agree: number }
 /** What a button about comments does. */
 export type Deed =
   | { do: "copy" | "copied"; what: Parcel }
+  | { do: "copyBackup" }
   | { do: "edit" | "remove"; id: string }
+  | { do: "clear"; ids: string[] }
   | { do: "back"; ids: string[] }
   | { do: "say"; to: Target; words: string }
   | { do: "write" | "leave"; key: string }
@@ -83,7 +85,7 @@ export type Group = {
   /** The heading went, or came. */
   is?: "del" | "ins"
   /** Shown only when its heading is pressed. */
-  fold?: "changes" | "more" | "task" | "again" | "done"
+  fold?: "changes" | "more" | "task" | "again" | "done" | "backup"
   text?: Bit[][]
   points?: Bit[][]
   rows?: Row[]
@@ -124,20 +126,24 @@ export type Speech = {
   writing: ReadonlySet<string>
   /** What was copied last, and whether the browser let it. */
   copied?: { what: string; ok: boolean }
+  /** Feedback from the last backup restore attempt. */
+  restored?: string
+  /** In-memory paste buffer for restoring a backup without polluting localStorage. */
+  restoreWords?: string
 }
 
 export const changeOf = (P: Overview, pair?: Pair): Change | undefined =>
   pair && "change" in pair ? P.changes.find((c) => c.number === pair.change) : undefined
 export const stepOf = (P: Overview, pair?: Pair): Step | undefined =>
   pair && "step" in pair ? P.steps.find((s) => s.id === pair.step) : undefined
-export const comparedOf = (P: Overview, pair?: Pair): Compared | undefined =>
+export const comparedOf = (P: Overview, pair?: Pair): Compared<Mech | number> | undefined =>
   (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
 
 const LONG = 8
 /** From this many per cent of a change, a mechanic is a large part of it (the same as in overview/compare.ts). */
 export const MUCH_ = 10
 /** A mechanic's own part of the changed lines, in whole per cent. */
-export const shareOf = (D: Compared, id: string) => (D.size[id] ? share(D.size[id].share, D.lines) : undefined)
+export const shareOf = (D: Compared<Mech | number>, id: string) => (D.size[id] ? share(D.size[id].share, D.lines) : undefined)
 export const x = (words: string): Bit[] => [{ x: words }]
 const stateName = (m: Tile) => LITS[m.state][0]
 /** A mechanic's look: its state as a pattern, and a corner for known gaps. */
@@ -192,6 +198,7 @@ function changesPanel({ P }: Shown): Panel {
       c.draft && "draft",
       n > 0 ? `code of ${some(n, "mechanic", "mechanics")}` : c.compared.files > 0 && !unsorted(P) && "only code no mechanic owns",
       c.answers && c.answers.comments.length > 0 && `answers ${some(c.answers.comments.length, "comment", "comments")}`,
+      c.conflicts.length > 0 && "conflicts",
       c.breaks.length > 0 && "check fails",
     ]
     const lead = c.notice === "now" ? firstSentence(c.says!.text[0] ?? c.says!.points[0] ?? "") : ""
@@ -208,8 +215,9 @@ function changesPanel({ P }: Shown): Panel {
 }
 
 function resultsPanel(s: Shown): Panel {
-  const { P, g, q, lit } = s
-  if (lit) {
+  const { P, g, q, lit, all } = s
+  const hasQ = q.trim().length > 1
+  if (lit && !hasQ) {
     const ids = inState(g, lit)
     const note = (id: string) => {
       const m = g.M[id]!
@@ -222,41 +230,67 @@ function resultsPanel(s: Shown): Panel {
       groups: [ids.length > 0 ? { rows: ids.map((id) => line(P, g, id, note(id))) } : { text: [x("Nothing is in this state now.")] }],
     }
   }
-  const { ids, stems, loose } = search(P, g, q)
+  const found = search(P, g, q)
+  const { stems, loose } = found
   if (stems.length === 0) return nextPanel(s)
+  const allowed = lit ? new Set(inState(g, lit)) : undefined
+  const ids = allowed ? found.ids.filter((id) => allowed.has(id)) : found.ids
   const asked = `“${q.trim()}”`
   if (ids.length === 0) {
     return {
-      title: `No mechanic uses the word${stems.length > 1 ? "s" : ""} ${asked}`,
+      title: lit
+        ? `${asked} among ${LITS[lit][0].toLowerCase()}: none`
+        : `No mechanic uses the word${stems.length > 1 ? "s" : ""} ${asked}`,
       groups: [
         {
           text: [
             x(
-              "It may still be in the game, planned or dropped under another name. Only the mechanics’ names and descriptions are searched.",
+              lit
+                ? "Nothing in this state matches those words."
+                : "It may still be in the game, planned or dropped under another name. Names, descriptions, code paths and switches are searched.",
             ),
-            x("Try another word for it, or look on the wall: nothing is greyed there."),
+            ...(!lit ? [x("Try another word for it, or look on the wall: nothing is greyed there.")] : []),
           ],
+          ...(lit ? { more: { words: "Search all states", go: { clearLit: true } as Go } } : {}),
         },
       ],
     }
   }
-  const top = ids.slice(0, 12)
+  const top = all ? ids : ids.slice(0, 12)
+  const meta =
+    found.kind === "code"
+      ? "Matched in code paths or switches."
+      : found.kind === "part"
+        ? "No word begins with that. These contain it."
+        : loose
+          ? "These have some of them."
+          : undefined
   return {
-    title: loose ? "Nothing has all of those words" : `${asked} is in ${some(ids.length, "mechanic", "mechanics")}`,
-    ...(loose ? { meta: "These have some of them." } : {}),
+    title: lit
+      ? `${asked} among ${LITS[lit][0].toLowerCase()}: ${ids.length}`
+      : loose
+        ? "Nothing has all of those words"
+        : `${asked} is in ${some(ids.length, "mechanic", "mechanics")}`,
+    ...(meta !== undefined ? { meta } : {}),
     groups: groups(
       ...top.map((id): Group => {
         const m = g.M[id]!
-        const said = saidOf(m)
-          .flatMap((t) => t.split(/(?<=[.!?])\s+/))
-          .filter((t) => stems.some((stem) => begins(t, stem)))
+        const isFallback = found.kind === "code" || found.kind === "part"
+        const lines = isFallback
+          ? (found.why?.[id] ?? [])
+          : saidOf(m)
+              .flatMap((t) => t.split(/(?<=[.!?])\s+/))
+              .filter((t) => stems.some((stem) => begins(t, stem)))
         return {
           look: "hit",
           rows: [line(P, g, id, `${stateName(m)}, in ${areaName(P, m.area)}`)],
-          ...(said.length > 0 ? { quote: bits(P, said.slice(0, 2).join(" "), stems) } : {}),
+          ...(lines.length > 0 ? { quote: bits(P, lines.slice(0, 2).join(" "), stems, g.M, found.kind === "part") } : {}),
         }
       }),
-      ids.length > top.length && more(ids.length - top.length, "more, in colour on the wall."),
+      ids.length > top.length && {
+        end: `And ${digits(ids.length - top.length)} more, in colour on the wall.`,
+        more: { words: `Show all ${ids.length}`, go: { all: true } as Go },
+      },
     ),
   }
 }
@@ -278,15 +312,15 @@ const laid = (old: string[], now: string[]): { pieces: Piece[][]; edited: boolea
   })
   return { pieces, edited: pairs.some(([a, b]) => a !== b) }
 }
-const rewrites = new WeakMap<Compared, Map<string, Rewrite | undefined>>()
+const rewrites = new WeakMap<Compared<Mech | number>, Map<string, Rewrite | undefined>>()
 
 /** What a comparison did to one mechanic's file, when both sides have it. Worked out once: the page is drawn often. */
-export function rewriteOf(P: Overview, D: Compared, id: string): Rewrite | undefined {
+export function rewriteOf(P: Overview, D: Compared<Mech | number>, id: string): Rewrite | undefined {
   const known = rewrites.get(D) ?? new Map<string, Rewrite | undefined>()
   rewrites.set(D, known)
   if (!known.has(id)) {
-    const was = id in D.before ? D.before[id] : P.mechanics[id]
-    const is = id in D.after ? D.after[id] : P.mechanics[id]
+    const was = id in D.before ? mechAt(P, D.before, id) : P.mechanics[id]
+    const is = id in D.after ? mechAt(P, D.after, id) : P.mechanics[id]
     known.set(id, D.told && was && is ? rewrite(was, is) : undefined)
   }
   return known.get(id)
@@ -332,12 +366,13 @@ const asBits = (P: Overview, pieces: Piece[], there?: object): Bit[] =>
     const was = pieces[k - 1]
     return [...(was && "del" in was && !/^\s/.test(p.ins) ? x(" ") : []), ...signed(p.ins, "ins")]
   })
-const nameIn = (P: Overview, D: Compared, id: string) => (D.after[id] ?? D.before[id] ?? P.mechanics[id])?.name ?? id
+const nameIn = (P: Overview, D: Compared<Mech | number>, id: string) =>
+  (mechAt(P, D.after, id) ?? mechAt(P, D.before, id) ?? P.mechanics[id])?.name ?? id
 
 /** What can be edited in a file besides its text and its sections (overview/compare.ts). */
 const OTHERWISE = ["name", "what it needs", "the day it was agreed"]
 /** What was rewritten in one file, in short, for the list of what a change does. */
-function rewrittenIn(P: Overview, D: Compared, id: string): Bit[][] {
+function rewrittenIn(P: Overview, D: Compared<Mech | number>, id: string): Bit[][] {
   const r = rewriteOf(P, D, id)
   if (!r) return []
   const out = r.parts.flatMap((part) =>
@@ -353,7 +388,7 @@ function rewrittenIn(P: Overview, D: Compared, id: string): Bit[][] {
 
 // ── A note picked up ────────────────────────────────────────────────────────────────────────────────────────────────
 /** What the comparison says happened to one mechanic, as the first group of its card. */
-function happened({ P, g, pair, clean }: Shown, D: Compared, id: string): Group {
+function happened({ P, g, pair, clean }: Shown, D: Compared<Mech | number>, id: string): Group {
   const mark = D.mark[id]
   const c = changeOf(P, pair)
   const s = D.stated.find((t) => t.id === id)
@@ -362,7 +397,7 @@ function happened({ P, g, pair, clean }: Shown, D: Compared, id: string): Group 
   if (s?.how === "added") text.push(c ? "The author adds this mechanic." : "This mechanic was added.")
   if (s?.how === "state") text.push(`${c ? "The author moves it" : "It went"} from ${LITS[s.was!][0]} to ${stateName(g.M[id]!)}.`)
   if (s?.edited?.includes("text")) text.push(c ? "The author rewrote the description." : "The description was rewritten.")
-  const was = id in D.before ? D.before[id] : P.mechanics[id]
+  const was = id in D.before ? mechAt(P, D.before, id) : P.mechanics[id]
   if (s?.edited?.includes("name") && was) text.push(`It was called “${was.name}”.`)
   const others = s?.edited?.filter((e) => !["text", "name", "what it needs"].includes(e)) ?? []
   if (others.length > 0) text.push(`${c ? "The author edited" : "Edited"}: ${listed(others)}.`)
@@ -390,7 +425,7 @@ function happened({ P, g, pair, clean }: Shown, D: Compared, id: string): Group 
     ...(r?.edited ? { more: { words: clean ? "Show what changed in the text" : "Show only the new text", go: { clean: !clean } } } : {}),
   }
 }
-const reliesOn = (D: Compared, M: Record<string, { name: string; needs: string[] }>, id: string) =>
+const reliesOn = (D: Compared<Mech | number>, M: Record<string, { name: string; needs: string[] }>, id: string) =>
   M[id]!.needs.filter((n) => D.mark[n] && D.mark[n] !== "may" && M[n]).map((n) => M[n]!.name)
 
 /** What a comparison did to a mechanic, as the label on its note: in few words, or `full` for who can't see the rest. */
@@ -410,7 +445,7 @@ export function tagOf({ P, g, pair, after }: Shown, id: string, full = false): s
 }
 
 /** The mechanics a comparison touched, the largest part of it first, for going through them one by one. */
-export const changedIn = (g: Layout, D: Compared) =>
+export const changedIn = (g: Layout, D: Compared<Mech | number>) =>
   g.ids.filter((id) => D.mark[id] && D.mark[id] !== "may").sort((a, b) => (D.size[b]?.share ?? 0) - (D.size[a]?.share ?? 0))
 
 /** Where a mechanic is that the version shown doesn't have. */
@@ -526,7 +561,7 @@ function stepRow(P: Overview, s: Step): Row {
 }
 
 /** Switches and numbers that came, went or were set to something else. */
-function facts(D: Compared): string[] {
+function facts(D: Compared<Mech | number>): string[] {
   const isSwitch = (v: Compared["values"][number]) => [v.was, v.is].some((s) => s === "true" || s === "false")
   const set = (v?: string) => (v === "true" ? "on" : v === "false" ? "off" : v)
   const short = (v?: string) => v !== undefined && v.length <= 40

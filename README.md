@@ -40,7 +40,9 @@ hand. The only thing you can add is [comments](#comments), and they change nothi
 
 - **Each mechanic is a note, and each area has its colour.** A note's look says its state, as the key under the wall shows.
   In each area, what players have comes first and what was cut comes last. A black corner means known gaps. Drag to move
-  the wall, and use the wheel or the buttons to zoom. Point at a note to read a little about it.
+  the wall, and use the wheel or the buttons to zoom. Point at a note to read a little about it and see what it needs and
+  what relies on it. Keys: `/` to find, arrow keys to move, `Escape` to put back, `b` between Before and After, `[` and `]`
+  through changed notes, and `+`, `-` or `0` to zoom.
 - **Click a note to pick it up.** Its card is then in the middle, what it needs on its left and what relies on it on its
   right. The rest wait in piles along the bottom. Escape, or **Whole wall**, puts it back.
 - **What's next** lists the roadmap beside the wall, and numbers the notes by it.
@@ -79,8 +81,9 @@ After that, a new idea can go in at once. A note about something live says what 
 for the code that makes it true.
 
 Comments are kept by the browser you write them in, on that computer. They stay when you make the map again, but another
-browser doesn't have them, and they go if you clear its data for local files. If your browser keeps nothing for a local
-file, the page says so. A draft and its answers are on GitHub, so everyone in the project sees them.
+browser doesn't have them, and they go if you clear its data for local files. To move them to another browser or keep a
+copy, use **Back up or restore comments** under **Comments**. If your browser keeps nothing for a local file, the page
+says so. A draft and its answers are on GitHub, so everyone in the project sees them.
 
 ## A mechanic's file
 

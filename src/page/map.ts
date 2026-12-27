@@ -28,13 +28,24 @@ export const paintOf = (P: Overview, area: string) => `a${Math.max(0, areasOf(P)
 const areasOf = (P: Overview) => [...new Set([...Object.keys(P.areas), ...Object.values(P.mechanics).map((m) => m.area)])]
 export const areaName = (P: Overview, area: string) => P.areas[area] ?? area
 
-/** One side of a comparison: the game now, with what was different then. */
-export function side(P: Overview, over: Record<string, Mech | null>): Record<string, Mech> {
-  const all: Record<string, Mech | null> = { ...P.mechanics, ...over }
-  return Object.fromEntries(Object.entries(all).filter((e): e is [string, Mech] => e[1] !== null))
+/** One mechanic from a comparison overlay, resolving pooled snapshot indices. */
+export const mechAt = (P: Overview, over: Record<string, Mech | number | null>, id: string): Mech | null | undefined => {
+  const v = over[id]
+  return typeof v === "number" ? P.pool?.[v] : v
 }
 
-export function layOut(P: Overview, D?: Compared, after = true): Layout {
+/** One side of a comparison: the game now, with what was different then. */
+export function side(P: Overview, over: Record<string, Mech | number | null>): Record<string, Mech> {
+  const out: Record<string, Mech> = { ...P.mechanics }
+  for (const id of Object.keys(over)) {
+    const m = mechAt(P, over, id)
+    if (m === null) delete out[id]
+    else if (m !== undefined) out[id] = m
+  }
+  return out
+}
+
+export function layOut(P: Overview, D?: Compared<Mech | number>, after = true): Layout {
   const M: Record<string, Tile> = {}
   const to = D ? side(P, D.after) : P.mechanics
   const from = D ? side(P, D.before) : P.mechanics

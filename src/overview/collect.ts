@@ -94,6 +94,28 @@ export function collect(asked: Asked): Overview {
     compare(config, now.mechanics, version(a), version(b), repo.changed(a, b), whole)
 
   // ── What went in since the last look ──────────────────────────────────────────────────────────────────────────────
+  const pool: Mech[] = []
+  const poolAt = new Map<string, number>()
+  const intern = (side: Record<string, Mech | null>): Record<string, Mech | number | null> =>
+    Object.fromEntries(
+      Object.entries(side).map(([id, m]) => {
+        if (m === null) return [id, null]
+        const key = JSON.stringify(m)
+        let idx = poolAt.get(key)
+        if (idx === undefined) {
+          idx = pool.length
+          pool.push(m)
+          poolAt.set(key, idx)
+        }
+        return [id, idx]
+      }),
+    )
+  const watchedOf = (c: Config) =>
+    new Set([
+      ...Object.values(c.owned).flatMap((g) => g.from.map((s) => s.file)),
+      ...(c.numbers ?? []).map((s) => s.file),
+    ])
+
   const history = repo.commits(asked.now, "-n", "2000")
   const lastAt = asked.last === undefined ? -1 : history.findIndex((c) => c.id === asked.last)
   const looked = lastAt > 0
@@ -104,8 +126,24 @@ export function collect(asked: Asked): Overview {
   const short = (id: string) => id.slice(0, 8)
   if (sinceAt > 0) say(`Reading ${Math.min(sinceAt, MOST_STEPS)} changes that went in…`)
   for (const [i, c] of history.slice(0, Math.min(sinceAt, MOST_STEPS)).entries()) {
+    const prevId = history[i + 1]!.id
+    const changed = repo.changed(prevId, c.id)
+    const to = kept.get(c.id)
+    if (to?.told && !kept.has(prevId)) {
+      if (changed.length === 0) kept.set(prevId, to)
+      else {
+        const plansPrefix = to.config.plans?.folder ? `${to.config.plans.folder}/` : undefined
+        const watched = watchedOf(to.config)
+        const touchesWatched = changed.some(
+          (f) => f.path.startsWith(`${folder}/`) || (plansPrefix !== undefined && f.path.startsWith(plansPrefix)) || watched.has(f.path),
+        )
+        if (!touchesWatched && repo.git("diff", "--diff-filter=ADCR", "--name-only", prevId, c.id).trim() === "") kept.set(prevId, to)
+      }
+    }
+    const raw = compare(config, now.mechanics, version(prevId), version(c.id), changed, false)
+    const compared = { ...raw, before: intern(raw.before), after: intern(raw.after) }
     const { id, at, title, number } = c
-    steps.push({ id: short(id), at, title, ...(number !== undefined ? { number } : {}), compared: between(history[i + 1]!.id, id, false) })
+    steps.push({ id: short(id), at, title, ...(number !== undefined ? { number } : {}), compared })
   }
   const since = history[sinceAt]
   // Over many changes nearly every plan is edited, and that changes nothing in the game.
@@ -239,6 +277,7 @@ export function collect(asked: Asked): Overview {
     ...(changesMissing !== undefined ? { changesMissing } : {}),
     ...(ends ? { since: ends } : {}),
     steps,
+    ...(pool.length > 0 ? { pool } : {}),
   }
 
   /** `from` with only what a change's author altered between `start` and `head`. */

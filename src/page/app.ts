@@ -4,7 +4,7 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import { backupOf, cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -29,7 +29,7 @@ import {
   type Shown,
   type View,
 } from "./panels.ts"
-import { fatesOf, storeOf, type Remark, type Talk } from "./talk.ts"
+import { fatesOf, storeOf, talkFrom, type Remark, type Talk } from "./talk.ts"
 import {
   boardOf,
   heldOf,
@@ -53,7 +53,7 @@ type Page = Look & {
   past: Look[]
   all: boolean
   clean: boolean
-  fold?: Group["fold"] | undefined
+  folds: Set<NonNullable<Group["fold"]>>
   /** The note the keyboard is at, and the state it is at in the key. */
   at?: string
   keyAt: Lit
@@ -76,6 +76,8 @@ type Page = Look & {
   /** The fields for comments that were opened, and what was copied last. */
   writing: Set<string>
   copied?: { what: string; ok: boolean } | undefined
+  restored?: string | undefined
+  restoreWords: string
 }
 
 const LOOKS_KEPT = 20
@@ -102,6 +104,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     past: [],
     all: false,
     clean: false,
+    folds: new Set(),
     keyAt: "live",
     z: 1,
     x: 0,
@@ -112,6 +115,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     top: 58,
     tall: 0,
     writing: new Set(),
+    restoreWords: "",
   }
   const store = storeOf(P.project, storage)
   let wallAt = 0
@@ -119,10 +123,20 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   let pointing: ReturnType<typeof setTimeout> | undefined
   /** Where the pointer went down, while it may be dragging. */
   let grip: { x: number; y: number; fromX: number; fromY: number } | undefined
+  const pointers = new Map<number, { x: number; y: number }>()
+  let pinch: { dist: number; z: number; midX: number; midY: number } | undefined
   let moved = false
   const layouts = new Map<string, Layout>()
   const walls = new Map<string, Wall>()
+  const wallLinks = new WeakMap<Wall, WeakMap<Layout, ReturnType<typeof linksOf>>>()
   const nameOf = (area: string) => areaName(P, area)
+  function linksFor(g: Layout, w: Wall) {
+    let byLayout = wallLinks.get(w)
+    if (!byLayout) wallLinks.set(w, (byLayout = new WeakMap()))
+    let found = byLayout.get(g)
+    if (!found) byLayout.set(g, (found = linksOf(g, w)))
+    return found
+  }
 
   // ── What is shown ─────────────────────────────────────────────────────────────────────────────────────────────────
   function layout(after = page.after): Layout {
@@ -176,6 +190,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     } else if ("clean" in to) {
       page.clean = to.clean
       draw()
+    } else if ("clearLit" in to) {
+      set({ lit: undefined, view: { k: page.q.trim().length > 1 ? "results" : page.pair ? "cmp" : "wall" } })
     } else if ("mech" in to) {
       if (page.view.k === "mech" && page.view.id === to.mech) return
       const been = trail().findIndex((l) => l.view.k === "mech" && l.view.id === to.mech)
@@ -186,20 +202,32 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
 
-  function set(next: Partial<Look & Pick<Page, "past">>) {
+  function set(next: Partial<Look & Pick<Page, "past">>, fromPop = false) {
     const [was, pair] = [page.view, page.pair]
     const shape = () => JSON.stringify([held(), listed(), page.pair])
     const before = shape()
     if (was.k === "wall") wallAt = scrollY
     Object.assign(page, next, { all: false })
-    if (was !== page.view) Object.assign(page, { fold: undefined, fan: undefined, ring: undefined, over: undefined, copied: undefined })
+    if (was !== page.view) {
+      page.folds.clear()
+      Object.assign(page, { fan: undefined, ring: undefined, over: undefined, copied: undefined, restored: undefined })
+    }
     if (before !== shape()) fly()
     // Whoever reads only the new text does so for all of one comparison, and starts the next with what changed.
     if (!samePair(pair, page.pair)) page.clean = false
-    try {
-      history.replaceState(null, "", hashOf(page) || location.pathname + location.search)
-    } catch {
-      // Some browsers refuse this for a file. Only a reload loses its place then.
+    if (!fromPop) {
+      try {
+        const pushes =
+          !(was.k === "results" && page.view.k === "results") &&
+          (was.k !== page.view.k ||
+            (was.k === "mech" && page.view.k === "mech" && was.id !== page.view.id) ||
+            !samePair(pair, page.pair))
+        const nextHash = hashOf(page) || location.pathname + location.search
+        if (pushes) history.pushState(null, "", nextHash)
+        else history.replaceState(null, "", nextHash)
+      } catch {
+        // Some browsers refuse this for a file. Only a reload loses its place then.
+      }
     }
     draw()
     if (was === page.view) return
@@ -315,6 +343,56 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     one("#head")?.focus({ preventScroll: phone() })
   }
   function add(field: Field) {
+    if (field.key === "restore") {
+      const rawText = page.restoreWords.trim()
+      if (rawText === "") return write(field.key)
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(rawText)
+      } catch {
+        parsed = undefined
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const meta = parsed as Record<string, unknown>
+        if (typeof meta["project"] === "string" && meta["project"] !== P.project) {
+          const other = typeof meta["title"] === "string" && meta["title"].trim() !== "" ? meta["title"].trim() : undefined
+          page.restored = other ? `That backup is for ${other}, not ${P.title}.` : "That backup is for another project."
+          return redraw(fieldAt(field.key))
+        }
+      }
+      const incoming = talkFrom(rawText)
+      const hasAgreed = Object.keys(incoming.agreed).length > 0
+      if (incoming.remarks.length === 0 && !hasAgreed) {
+        page.restored = "No valid backup comments found."
+        return redraw(fieldAt(field.key))
+      }
+      let addedComments = 0
+      let addedAgreed = 0
+      store.change((talk) => {
+        const seen = new Set(talk.remarks.map((r) => r.id))
+        for (const r of incoming.remarks) {
+          if (seen.has(r.id)) continue
+          seen.add(r.id)
+          talk.remarks.push(r)
+          addedComments++
+        }
+        for (const [k, d] of Object.entries(incoming.agreed)) {
+          if (talk.agreed[k] !== undefined) continue
+          talk.agreed[k] = d
+          addedAgreed++
+        }
+      })
+      page.restoreWords = ""
+      page.restored =
+        addedComments > 0 && addedAgreed > 0
+          ? `Restored ${some(addedComments, "comment", "comments")} and ${some(addedAgreed, "agreement", "agreements")}.`
+          : addedComments > 0
+            ? `Restored ${some(addedComments, "comment", "comments")}.`
+            : addedAgreed > 0
+              ? `Restored ${some(addedAgreed, "agreement", "agreements")}.`
+              : "Everything in that backup is already here."
+      return redraw(fieldAt(field.key))
+    }
     const words = (store.talk.begun[field.key]?.words ?? field.words).trim()
     if (words === "") return write(field.key)
     store.change((talk) => settled(talk, field, words))
@@ -328,12 +406,44 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       .querySelector<HTMLElement>(`:not(.hid) > .groups [data-r="${CSS.escape(id)}"] button, .panel [data-r="${CSS.escape(id)}"] button`)
       ?.focus()
   function type(field: Field, words: string) {
+    if (field.key === "restore") {
+      page.restoreWords = words
+      page.restored = undefined
+      return draw()
+    }
     if (field.edit !== undefined || field.closes) page.writing.add(field.key)
     store.change((talk) => {
       if (words.trim() === "") delete talk.begun[field.key]
       else talk.begun[field.key] = { ...field.to, words, ...(field.edit !== undefined ? { edit: field.edit } : {}) }
     })
     draw()
+  }
+  function copyText(words: string, done: (ok: boolean) => void) {
+    const byHand = () => {
+      const from = document.activeElement as HTMLElement | null
+      const field = document.createElement("textarea")
+      field.value = words
+      field.style.cssText = "position:fixed;top:0;opacity:0"
+      document.body.appendChild(field)
+      field.select()
+      let ok = false
+      try {
+        ok = document.execCommand("copy")
+      } catch {
+        ok = false
+      }
+      field.remove()
+      from?.focus({ preventScroll: true })
+      done(ok)
+    }
+    let asked: Promise<void> | undefined
+    try {
+      asked = navigator.clipboard?.writeText(words)
+    } catch {
+      asked = undefined
+    }
+    if (asked) asked.then(() => done(true), byHand)
+    else byHand()
   }
   function copied(what: Parcel, ok: boolean) {
     if (ok)
@@ -345,7 +455,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     if (ok) return anew()
     // Those that were sent before have a text of their own, beside that of the ones that weren't.
     const isAgain = "ids" in what && store.talk.remarks.every((r) => !what.ids.includes(r.id) || r.sent !== undefined)
-    page.fold = isAgain ? "again" : "task"
+    page.folds.delete("task")
+    page.folds.delete("again")
+    page.folds.add(isAgain ? "again" : "task")
     draw()
     const text = one(".task")
     if (!text) return
@@ -365,35 +477,16 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           page.writing.delete(editKey(id))
         }
       })
-    const words = textOf(what)
-    const byHand = () => {
-      const from = document.activeElement as HTMLElement | null
-      const field = document.createElement("textarea")
-      field.value = words
-      field.style.cssText = "position:fixed;top:0;opacity:0"
-      document.body.appendChild(field)
-      field.select()
-      let ok = false
-      try {
-        ok = document.execCommand("copy")
-      } catch {
-        ok = false
-      }
-      field.remove()
-      from?.focus({ preventScroll: true })
-      copied(what, ok)
-    }
-    let asked: Promise<void> | undefined
-    try {
-      asked = navigator.clipboard?.writeText(words)
-    } catch {
-      asked = undefined
-    }
-    if (asked) asked.then(() => copied(what, true), byHand)
-    else byHand()
+    copyText(textOf(what), (ok) => copied(what, ok))
   }
   function act(deed: Deed, pressed: HTMLElement) {
     if (deed.do === "copy") return copy(deed.what)
+    if (deed.do === "copyBackup") {
+      return copyText(backupOf(P, store.talk), (ok) => {
+        page.copied = { what: "backup", ok }
+        draw()
+      })
+    }
     if (deed.do === "copied") return copied(deed.what, true)
     page.copied = undefined
     if (deed.do === "write" || deed.do === "edit") {
@@ -429,6 +522,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       store.change((talk) => {
         talk.remarks = talk.remarks.filter((o) => o.id !== deed.id)
         delete talk.begun[editKey(deed.id)]
+      })
+      return redraw(pressed)
+    }
+    if (deed.do === "clear") {
+      const drop = new Set(deed.ids)
+      store.change((talk) => {
+        talk.remarks = talk.remarks.filter((o) => !drop.has(o.id))
+        for (const id of deed.ids) delete talk.begun[editKey(id)]
       })
       return redraw(pressed)
     }
@@ -479,6 +580,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
   }
   const isFree = () => held() === undefined && !phone()
+  const canPan = () => isFree() && (wall().W * page.z > boardOf(room()).W + 1 || wall().H * page.z > boardOf(room()).H + 1)
   /** Whether the notes are too small to hold their names, and only show their colours. */
   const isFar = () => {
     const b = isFree() && page.z < 1 ? wall().at[layout().ids[0]!] : undefined
@@ -490,16 +592,32 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       if (!isFree()) return
       e.preventDefault()
       const at = one(".board")!.getBoundingClientRect()
-      // Two fingers on a touchpad move the wall, and a mouse's wheel zooms.
-      const isPad = !e.ctrlKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 40))
+      // Pinch zooms; two-finger touchpad swipes pan (or stay put when the wall fits); mouse wheel zooms.
+      const isPad = !e.ctrlKey && !e.metaKey && (e.deltaX !== 0 || (e.deltaMode === 0 && Math.abs(e.deltaY) < 40))
       if (isPad) {
         place(page.z, page.x - e.deltaX, page.y - e.deltaY)
         draw()
-      } else zoom(Math.exp(-within(-120, e.deltaY, 120) * (e.ctrlKey ? 0.01 : 0.0022)), e.clientX - at.left, e.clientY - at.top)
+      } else zoom(Math.exp(-within(-120, e.deltaY, 120) * (e.ctrlKey || e.metaKey ? 0.01 : 0.0022)), e.clientX - at.left, e.clientY - at.top)
     },
     onpointerdown: (e: PointerEvent) => {
       moved = false
-      if (isFree() && e.button === 0) grip = { x: e.clientX, y: e.clientY, fromX: page.x, fromY: page.y }
+      if (!isFree()) return
+      if (e.pointerType === "touch") {
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        if (pointers.size === 2) {
+          const [p1, p2] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }]
+          const at = one(".board")!.getBoundingClientRect()
+          grip = undefined
+          pinch = {
+            dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+            z: page.z,
+            midX: (p1.x + p2.x) / 2 - at.left,
+            midY: (p1.y + p2.y) / 2 - at.top,
+          }
+          return
+        }
+      }
+      if (e.button === 0) grip = { x: e.clientX, y: e.clientY, fromX: page.x, fromY: page.y }
     },
     onmouseover: (e: MouseEvent) => {
       if (phone() || grip) return
@@ -522,6 +640,19 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     draw()
   }
   function onMove(e: PointerEvent) {
+    if (e.pointerType === "touch" && pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (pinch && pointers.size === 2) {
+        const [p1, p2] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }]
+        const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y))
+        const asked = within(Math.min(fitting(), 0.6), (pinch.z * dist) / pinch.dist, 3)
+        const r = asked / page.z
+        Object.assign(page, { dragged: true, over: undefined })
+        place(asked, pinch.midX - (pinch.midX - page.x) * r, pinch.midY - (pinch.midY - page.y) * r)
+        draw()
+        return
+      }
+    }
     if (!grip) return
     const [dx, dy] = [e.clientX - grip.x, e.clientY - grip.y]
     if (!moved && Math.hypot(dx, dy) < 5) return
@@ -530,7 +661,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     place(page.z, grip.fromX + dx, grip.fromY + dy)
     draw()
   }
-  function onRelease() {
+  function onRelease(e: PointerEvent) {
+    pointers.delete(e.pointerId)
+    if (pointers.size < 2) pinch = undefined
     grip = undefined
     if (!page.dragged) return
     page.dragged = false
@@ -549,6 +682,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     }
     if (row && row.dataset["m"] !== page.ring) {
       page.ring = row.dataset["m"]
+      if (page.ring !== undefined && canPan()) reveal(page.ring)
       return draw()
     }
     if (id === undefined || phone() || !(e.target as Element).matches(":focus-visible")) return
@@ -568,6 +702,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       e.preventDefault()
       return one("#head")?.focus({ preventScroll: true })
     }
+    if (e.key === "Escape" && at.matches?.("input") && !e.isComposing) {
+      e.preventDefault()
+      if (page.view.k === "results") set(page.lit ? { q: "" } : { q: "", view: { k: page.pair ? "cmp" : "wall" } })
+      else if (page.q !== "") set({ q: "" })
+      const note = page.at !== undefined ? noteOf(page.at) : null
+      return (one("#head") ?? (isShown(note) ? note : one(".n[tabindex='0']")))?.focus({ preventScroll: true })
+    }
     const sel = held()
     if (e.key === "Escape" && !isTyping) {
       if (page.fan !== undefined) spread(page.fan)
@@ -576,12 +717,37 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       else return
       return e.preventDefault()
     }
-    if (isTyping || e.ctrlKey || e.metaKey || e.altKey || !at.closest?.(".board")) return
+    if ((e.key === "[" || e.key === "]") && page.pair && !isTyping && !e.metaKey && (!e.ctrlKey || e.altKey)) {
+      const D = comparedOf(P, page.pair)
+      const all = D ? changedIn(layout(true), D) : []
+      if (all.length === 0) return
+      e.preventDefault()
+      const atIdx = sel !== undefined ? all.indexOf(sel) : -1
+      const by = e.key === "]" ? 1 : -1
+      const to = all[atIdx < 0 ? (by > 0 ? 0 : all.length - 1) : (atIdx + by + all.length) % all.length]!
+      page.at = to
+      // From a list, the note comes after it, so that Escape leads back there. From note to note, nothing is added.
+      return (sel === undefined ? go : set)({ view: { k: "mech", id: to } })
+    }
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === "/") {
+      const f = one(".find input") as HTMLInputElement | null
+      if (!f) return
+      e.preventDefault()
+      f.focus()
+      f.select()
+      return
+    }
+    if (e.key === "b" && page.pair) {
+      e.preventDefault()
+      return set({ after: !page.after })
+    }
     if (isFree()) {
       if (e.key === "+" || e.key === "=") return zoom(1.25)
       if (e.key === "-") return zoom(0.8)
       if (e.key === "0") return fit(1)()
     }
+    if (!at.closest?.(".board")) return
     const step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, [number, number]>)[
       e.key
     ]
@@ -594,11 +760,16 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const here = noteAt(e) ?? sel ?? page.at ?? layout().ids[0]
     const from = here !== undefined ? spots[here] : undefined
     if (!from) return
+    const cardBox = sel !== undefined ? spots[sel] : undefined
+    const cardMid = cardBox ? cardBox.x + cardBox.w / 2 : undefined
+    const fromMid = from.x + from.w / 2
+    const towardCard = cardMid !== undefined && !card && sel !== here && step[0] !== 0 && (fromMid < cardMid ? step[0] > 0 : step[0] < 0)
     /** The nearest note in the arrow's direction; one straight ahead before one off to the side. */
     let best: { id: string; far: number } | undefined
     for (const [id, b] of Object.entries(spots)) {
       if (id === here || b.k === "pile" || b.k === "sel") continue
-      const [dx, dy] = [b.x + b.w / 2 - from.x - from.w / 2, b.y + b.h / 2 - from.y - from.h / 2]
+      const [dx, dy] = [b.x + b.w / 2 - fromMid, b.y + b.h / 2 - from.y - from.h / 2]
+      if (towardCard && cardMid !== undefined && (fromMid < cardMid ? b.x + b.w / 2 >= cardMid : b.x + b.w / 2 <= cardMid)) continue
       const along = dx * step[0] + dy * step[1]
       const far = along + (Math.abs(dx * step[1]) + Math.abs(dy * step[0])) * 2.2
       if (along >= 4 && (!best || far < best.far)) best = { id, far }
@@ -656,7 +827,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function drawApp(): Drawn {
     const g = layout()
     const s: Shown = {
-      talk: { talk: store.talk, kept: store.kept, writing: page.writing, ...(page.copied ? { copied: page.copied } : {}) },
+      talk: {
+        talk: store.talk,
+        kept: store.kept,
+        writing: page.writing,
+        restoreWords: page.restoreWords,
+        ...(page.copied ? { copied: page.copied } : {}),
+        ...(page.restored !== undefined ? { restored: page.restored } : {}),
+      },
       P,
       g,
       after: page.after,
@@ -672,6 +850,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       "app",
       sel !== undefined && "picked",
       listed() && "listed",
+      canPan() && "pan",
       page.dragged && "drag",
       isFar() && "far",
       isWall && page.z < 1 && (wall().at[g.ids[0]!]?.h ?? 0) * page.z < 45 && "tight",
@@ -693,9 +872,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const tone = inGame ? "" : c ? " on" : " past"
     const search_ = (e: Event) => {
       const q = (e.target as HTMLInputElement).value
-      if (q.trim().length > 1) return start_({ q, view: { k: "results" } })
+      if (q.trim().length > 1) return set({ q, view: { k: "results" } })
       // One letter finds nothing yet, so what is shown stays, until there were results to put away.
-      if (page.view.k === "results" && !page.lit) return start_({ q, view: { k: page.pair ? "cmp" : "wall" } })
+      if (page.view.k === "results" && !page.lit) return set({ q, view: { k: page.pair ? "cmp" : "wall" } })
       set({ q })
     }
     const half = (isAfter: boolean, small: string, name: string) =>
@@ -704,7 +883,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         { class: `side${isAfter === after ? " y" : ""}` },
         h(
           "button",
-          { type: "button", class: "big_", "aria-pressed": String(isAfter === after), onclick: () => set({ after: isAfter }) },
+          {
+            type: "button",
+            class: "big_",
+            title: "Switch between Before and After (b)",
+            "aria-pressed": String(isAfter === after),
+            onclick: () => set({ after: isAfter }),
+          },
           h("span", { class: "small_" }, small),
           h("span", { class: "name_" }, name),
         ),
@@ -765,6 +950,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         h("span", { class: "unseen" }, "Find a mechanic by name or by what it does"),
         h("input", {
           type: "search",
+          title: "Press / to search",
           value: page.q,
           oninput: search_,
           placeholder: pair ? "Find a mechanic" : "Find by name or by what it does",
@@ -825,7 +1011,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const { g } = s
     const spots: Wall | Held = sel === undefined ? wall() : around(sel)
     const isPicked = "card" in spots
-    const lines = { all: "", one: "", two: "", hot: "" }
+    const lines = { all: "", arr: "", two: "", one: "", in: "", inArr: "", out: "", outArr: "", hot: "" }
     if (page.calm && !phone() && page.fan === undefined) {
       const isHot = (l: { from: string; to: string }) => page.over !== undefined && (l.from === page.over || l.to === page.over)
       if (isPicked) {
@@ -833,8 +1019,19 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           lines[l.far ? "two" : "one"] += l.d
           if (isHot(l)) lines.hot += l.d
         }
-      } else if (page.web) {
-        for (const l of linksOf(g, spots)) lines[isHot(l) ? "hot" : "all"] += l.d
+      } else if (page.web || page.over !== undefined) {
+        for (const l of linksFor(g, spots)) {
+          if (page.over !== undefined && l.to === page.over) {
+            lines.in += l.d
+            lines.inArr += l.arrow
+          } else if (page.over !== undefined && l.from === page.over) {
+            lines.out += l.d
+            lines.outArr += l.arrow
+          } else if (page.web) {
+            lines.all += l.d
+            lines.arr += l.arrow
+          }
+        }
       }
     }
     const box = (b: { x: number; y: number; w: number }) => `left:${b.x}px;top:${b.y}px;width:${b.w}px`
@@ -854,7 +1051,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         h(
           "svg",
           { class: "ln", "aria-hidden": "true" },
-          (["all", "two", "one", "hot"] as const).map((k) => h("path", { class: `ln-${k}`, d: lines[k] })),
+          (["all", "arr", "two", "one", "in", "inArr", "out", "outArr", "hot"] as const).map((k) =>
+            h("path", { class: `ln-${k}`, d: lines[k] }),
+          ),
         ),
         isPicked
           ? spots.heads.map((a, k) =>
@@ -887,14 +1086,27 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const D = comparedOf(P, pair)
     const c = changeOf(P, pair)
     const on = !!D && after
-    const found = page.view.k === "results" ? new Set(lit ? inState(g, lit) : search(P, g, page.q).ids) : undefined
+    const hasQ = page.q.trim().length > 1
+    const found =
+      page.view.k === "results"
+        ? new Set(
+            lit && hasQ
+              ? search(P, g, page.q).ids.filter((id) => inState(g, lit).includes(id))
+              : lit
+                ? inState(g, lit)
+                : search(P, g, page.q).ids,
+          )
+        : undefined
     const numbers = new Map(
       page.view.k === "next" && !D ? P.roadmap.flatMap((r) => (r.id !== undefined ? [[r.id, r.number] as const] : [])) : [],
     )
     const past = !!pair && !("since" in pair && after) && !c
     const wrong = new Set(past ? [] : P.problems.map((p) => p.id).filter((id) => !(c && on && D.stated.some((t) => t.id === id))))
-    const near = page.over !== undefined && sel === undefined && g.M[page.over] ? [...g.M[page.over]!.needs, ...g.rev[page.over]!] : []
-    const ringed = new Set(page.ring !== undefined ? [page.ring] : near)
+    const hoverNeeds = page.over !== undefined && sel === undefined && g.M[page.over] ? g.M[page.over]!.needs : []
+    const hoverRev = page.over !== undefined && sel === undefined && g.rev[page.over] ? g.rev[page.over]! : []
+    const ringIn = new Set(page.ring !== undefined ? [] : hoverNeeds)
+    const ringOut = new Set(page.ring !== undefined ? [] : hoverRev)
+    const ringed = new Set(page.ring !== undefined ? [page.ring] : [...hoverNeeds, ...hoverRev])
     const comments = countsOf(s)
     const { z } = page
     const isWall = sel === undefined && !phone()
@@ -922,7 +1134,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       const isLoose = !isTied(id)
       const tag = isLoose && !m.gone ? (after ? "No longer" : "Not yet") : tagOf(s, id)
       const still = on && !m.gone && D.still.includes(id)
-      const isMute = !m.gone && (found && found.size > 0 ? !found.has(id) : on ? !mark || mark === "may" : false)
+      const isMute = !m.gone && (found && (found.size > 0 || (!!lit && hasQ)) ? !found.has(id) : on ? !mark || mark === "may" : false)
       const number = numbers.get(id)
       const said = m.gone ? 0 : (comments.get(id) ?? 0)
       const look = [
@@ -931,13 +1143,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         m.gone ? "none" : lookOf(m),
         isMute && b.k !== "sel" && "mute",
         mark === "may" && "may",
-        page.ring === id || ringed.has(id) ? "ring" : "",
+        page.ring === id || ringed.has(id) ? ["ring", ringIn.has(id) && "ring-in", ringOut.has(id) && "ring-out"].filter(Boolean).join(" ") : "",
         page.over === id && "up",
         b.thin && "thin",
         b.wrap && "wrap",
         isLoose && "loose",
         wrong.has(id) && "bad",
         number !== undefined && "numbered",
+        said > 0 && b.k !== "two" && "has-cm",
       ]
       const name = sel !== undefined ? g.M[sel]!.name : ""
       const says = [
@@ -961,13 +1174,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       ]
       const size =
         b.k === "two" ? 12.5 : !isWall ? NAME_SIZE : z > 1 ? Math.min(17, NAME_SIZE + (z - 1) * 2.4) / z : Math.max(NAME_SIZE, SMALLEST / z)
+      const hasBadge = (said > 0 || number !== undefined) && !phone() && !isClose
       const lines =
         b.k === "wall"
           ? phone()
             ? 5
             : isClose
               ? 2
-              : linesThatFit(b.h * Math.min(1, z))
+              : linesThatFit(b.h * Math.min(1, z) - (hasBadge ? 10 : 0))
           : b.k === "one"
             ? Math.min(3, Math.max(1, Math.floor((b.h - 1) / 15)))
             : 2
@@ -1076,8 +1290,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         { "aria-live": "polite" },
         at < 0 ? some(all.length, "changed note", "changed notes") : `Changed note ${at + 1} of ${all.length}`,
       ),
-      h("button", { type: "button", "aria-label": "Previous changed note", onclick: turn(-1) }, "←"),
-      h("button", { type: "button", "aria-label": "Next changed note", onclick: turn(1) }, "→"),
+      h("button", { type: "button", "aria-label": "Previous changed note", title: "Previous changed note ([)", onclick: turn(-1) }, "←"),
+      h("button", { type: "button", "aria-label": "Next changed note", title: "Next changed note (])", onclick: turn(1) }, "→"),
     )
   }
 
@@ -1180,7 +1394,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           class: "now",
           "aria-label": `Zoomed to ${Math.round(page.z * 100)}%. Back to normal size`,
         }),
-        button("+", () => zoom(1.3), { "aria-label": "Zoom in" }),
+        button("+", () => zoom(1.3), { "aria-label": "Zoom in", title: "Zoom in (past 155% shows descriptions)" }),
         button("Fit", () => fit(fitting())()),
       ),
     )
@@ -1233,7 +1447,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       { class: "key", role: "toolbar", "aria-label": "Keep the colour only on notes in one state", onkeydown: move },
       (Object.keys(LITS) as Lit[]).map((lit) => {
         const on = page.lit === lit
-        const toggle = () => start_(on ? { view: { k: page.pair ? "cmp" : "wall" } } : { lit, view: { k: "results" } })
+        const toggle = () =>
+          set(on ? { lit: undefined, view: { k: page.q.trim().length > 1 ? "results" : page.pair ? "cmp" : "wall" } } : { lit, view: { k: "results" } })
         return h(
           "button",
           {
@@ -1260,6 +1475,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       const id = (e.target as Element).closest<HTMLElement>("[data-m]")?.dataset["m"]
       if (id === page.ring) return
       page.ring = id
+      if (id !== undefined && canPan()) reveal(id)
       draw()
     }
     return h(
@@ -1292,7 +1508,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
 
   const bit = (b: Bit): Drawn =>
     "x" in b
-      ? h(b.is ?? "span", { class: [b.bold && "b", b.code && "c", b.hit && "hit"].filter(Boolean).join(" ") || undefined }, b.x)
+      ? h(b.is ?? "span", { class: [b.bold && "b", b.italic && "i", b.code && "c", b.hit && "hit"].filter(Boolean).join(" ") || undefined }, b.x)
       : "go" in b
         ? h("button", { type: "button", class: "lk", onclick: () => follow(b.go) }, b.k)
         : h("a", { href: b.href, target: "_blank", rel: "noreferrer" }, b.k)
@@ -1342,12 +1558,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
 
   const group = (g: Group): Drawn => {
-    const isOpen = !g.fold || page.fold === g.fold
+    const isOpen = !g.fold || page.folds.has(g.fold)
     const heading = g.go
       ? h("button", { type: "button", class: "hb", onclick: () => follow(g.go!) }, g.title!)
       : h(g.is ?? "span", {}, g.title ?? "")
     const fold = () => {
-      page.fold = isOpen ? undefined : g.fold
+      if (!g.fold) return
+      if (isOpen) page.folds.delete(g.fold)
+      else page.folds.add(g.fold)
       draw()
     }
     return h(
@@ -1465,6 +1683,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   addEventListener("pointermove", onMove)
   addEventListener("pointerup", onRelease)
   addEventListener("pointercancel", onRelease)
+  addEventListener(
+    "popstate",
+    () => app.isConnected && set({ past: [], pair: undefined, lit: undefined, ...opening(P, location.hash) }, true),
+  )
   addEventListener("resize", () => app.isConnected && draw())
   document.fonts.ready.then(draw, () => {})
 }
@@ -1532,11 +1754,15 @@ export function opening(P: Overview, hash: string): Look {
         : undefined
   const id = words.get("mechanic")
   const view = words.get("view")
-  if (pair) Object.assign(at, { pair, view: { k: "cmp" } })
+  const state = words.get("state")
+  const lit = state !== null && Object.hasOwn(LITS, state) ? (state as Lit) : undefined
+  if (pair) Object.assign(at, { pair, view: { k: "cmp" }, ...(words.get("side") === "before" ? { after: false } : {}) })
   if (id !== null && layOut(P, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id } }
-  if (words.get("find")) return { ...at, q: words.get("find")!, view: { k: "results" } }
+  const q = words.get("find")
+  if (q || lit) return { ...at, ...(q ? { q } : {}), ...(lit ? { lit } : {}), view: { k: "results" } }
   if (view === "comments") return { ...at, view: { k: "talk" } }
-  if (view === "next" || view === "changes" || view === "check" || (view === "wall" && pair)) return { ...at, view: { k: view } }
+  if (view === "next" || view === "changes" || view === "check" || view === "wrong" || (view === "wall" && pair))
+    return { ...at, view: { k: view } }
   return at
 }
 export function hashOf(at: Look): string {
@@ -1544,10 +1770,12 @@ export function hashOf(at: Look): string {
   if (at.pair && "change" in at.pair) words.set("change", String(at.pair.change))
   if (at.pair && "step" in at.pair) words.set("step", at.pair.step)
   if (at.pair && "since" in at.pair) words.set("since", "")
+  if (at.pair && !at.after) words.set("side", "before")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)
   if (at.view.k === "results" && at.q) words.set("find", at.q)
+  if (at.view.k === "results" && at.lit) words.set("state", at.lit)
   if (at.view.k === "talk") words.set("view", "comments")
-  if (["next", "changes", "check"].includes(at.view.k) || (at.view.k === "wall" && at.pair)) words.set("view", at.view.k)
+  if (["next", "changes", "check", "wrong"].includes(at.view.k) || (at.view.k === "wall" && at.pair)) words.set("view", at.view.k)
   const all = words.toString()
   return all === "" ? "" : `#${all}`
 }
