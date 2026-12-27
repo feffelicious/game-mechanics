@@ -226,6 +226,29 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
 
   it("runs `mechanics mcp` over stdio (including store-based refresh_wall) and `mechanics watch` as NDJSON", async () => {
     const bin = resolve(import.meta.dirname, "../../bin/mechanics.js")
+    const stopChild = (child: ReturnType<typeof spawn>) =>
+      new Promise<void>((done) => {
+        if (child.exitCode !== null || child.signalCode !== null) return done()
+        const force = setTimeout(() => {
+          try {
+            child.kill("SIGKILL")
+          } catch {
+            // ignore
+          }
+          done()
+        }, 3000)
+        child.once("close", () => {
+          clearTimeout(force)
+          done()
+        })
+        try {
+          child.stdin?.end()
+          child.kill()
+        } catch {
+          clearTimeout(force)
+          done()
+        }
+      })
 
     const watchLines = await new Promise<string[]>((ok, fail) => {
       const child = spawn(process.execPath, [bin, "watch", "--from-start", "--event", "task.created"], {
@@ -233,22 +256,27 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
         stdio: ["ignore", "pipe", "pipe"],
       })
       let buf = ""
+      let settled = false
       const timer = setTimeout(() => {
-        child.kill()
-        fail(new Error(`watch timed out; stdout=${buf}`))
+        if (settled) return
+        settled = true
+        void stopChild(child).then(() => fail(new Error(`watch timed out; stdout=${buf}`)))
       }, 8000)
       child.stdout.on("data", (chunk: Buffer) => {
+        if (settled) return
         buf += chunk.toString("utf8")
         const lines = buf.trim().split("\n").filter(Boolean)
         if (lines.length > 0) {
+          settled = true
           clearTimeout(timer)
-          child.kill()
-          ok(lines)
+          void stopChild(child).then(() => ok(lines))
         }
       })
       child.on("error", (e) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
-        fail(e)
+        void stopChild(child).then(() => fail(e))
       })
     })
     const parsedEvent = JSON.parse(watchLines[0]!) as { name: string; data: { taskId: string } }
@@ -263,15 +291,18 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
       })
       let buf = ""
       let stderr = ""
+      let settled = false
       const out: Record<string, unknown>[] = []
       const timer = setTimeout(() => {
-        child.kill()
-        fail(new Error(`stdio mcp timed out; stdout=${buf}; stderr=${stderr}`))
+        if (settled) return
+        settled = true
+        void stopChild(child).then(() => fail(new Error(`stdio mcp timed out; stdout=${buf}; stderr=${stderr}`)))
       }, 10_000)
       child.stderr.on("data", (c: Buffer) => {
         stderr += c.toString("utf8")
       })
       child.stdout.on("data", (chunk: Buffer) => {
+        if (settled) return
         buf += chunk.toString("utf8")
         const lines = buf.split("\n")
         buf = lines.pop() ?? ""
@@ -287,9 +318,9 @@ describe("MCP server (2026-07-28 + 2025-11-25 + SEP-3415 Events)", () => {
                   `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "refresh_wall", arguments: { fetch: false } } })}\n`,
               )
             } else if (msg["id"] === 2) {
+              settled = true
               clearTimeout(timer)
-              child.kill()
-              ok(out)
+              void stopChild(child).then(() => ok(out))
               return
             }
           } catch {
