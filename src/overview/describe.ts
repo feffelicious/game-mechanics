@@ -230,25 +230,31 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
   const rows: RoadmapRow[] = []
   const todo: Section[] = []
   // Entries are told from other lists by their numbers, so this reads the lines and not `sectionsOf`.
-  let entry: { number: number; words: string } | undefined
+  let entry: { number: number; part: number; words: string } | undefined
   let lastNum: number | undefined
+  let part = 0
   let sawBreak = false
-  let roadmapEnded = false
   let fenced = false
   const close = () => {
     if (!entry) return
-    const { number, words } = entry
+    const { number, part: listPart, words } = entry
     entry = undefined
+    const partField = listPart > 0 ? { list: listPart } : {}
     const links = [...words.matchAll(LINK)].filter((l) => l[2]!.startsWith("#") && ids.has(l[2]!.slice(1)))
     if (links.length === 0) {
       const bold = /^\*\*(.+?)\*\*\s*(.*)$/.exec(words)
-      rows.push({ number, title: (bold ? bold[1]! : words).replace(LINK, "$1").replace(/\.$/, ""), note: bold ? sentence(bold[2]!) : "" })
+      rows.push({
+        number,
+        ...partField,
+        title: (bold ? bold[1]! : words).replace(LINK, "$1").replace(/\.$/, ""),
+        note: bold ? sentence(bold[2]!) : "",
+      })
       return
     }
     // The first row says what the entry says beside its first name; later names stand there too, so they need no note.
     const before = sentence(words.slice(0, links[0]!.index))
     const after = sentence(words.slice(links[0]!.index + links[0]![0].length))
-    links.forEach((l, i) => rows.push({ number, id: l[2]!.slice(1), note: i > 0 ? "" : before !== "" ? before : after }))
+    links.forEach((l, i) => rows.push({ number, ...partField, id: l[2]!.slice(1), note: i > 0 ? "" : before !== "" ? before : after }))
   }
   let list: Section | undefined
   let lead = ""
@@ -267,14 +273,14 @@ export function roadmapOf(markdown: string, folder: string, ids: ReadonlySet<str
       close()
       list = undefined
       const parsed = Number(numbered[1])
-      if (roadmapEnded || (lastNum !== undefined && sawBreak && parsed === 1)) {
-        roadmapEnded = true
-        continue
+      if (lastNum !== undefined && sawBreak && parsed === 1) {
+        part++
+        lastNum = undefined
       }
       sawBreak = false
       const number = lastNum === undefined ? parsed : Math.max(lastNum + 1, parsed)
       lastNum = number
-      entry = { number, words: numbered[2]!.trim() }
+      entry = { number, part, words: numbered[2]!.trim() }
     } else if (item) {
       close()
       if (lastNum !== undefined) sawBreak = true

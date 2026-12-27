@@ -161,7 +161,7 @@ export type LocalView = {
   compared: Compared
 }
 
-export type RoadmapRow = { number: number; id?: string; title?: string; note: string }
+export type RoadmapRow = { number: number; list?: number; id?: string; title?: string; note: string }
 
 export type Overview = {
   title: string

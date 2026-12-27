@@ -7,7 +7,7 @@
  * Binds strictly to localhost and validates Host/Origin headers against DNS rebinding.
  */
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http"
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch, type FSWatcher } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, watch, type FSWatcher } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -273,14 +273,23 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
     if (rel !== undefined) {
       const norm = rel.replaceAll("\\", "/").replace(/^\.\//, "")
       if (!isRelevant(norm)) return
+      const full = join(repo.root, norm)
+      try {
+        // Windows reports the parent directory itself whenever a file is created inside it; ignore directories.
+        if (statSync(full).isDirectory()) return
+      } catch {
+        // File may have been deleted — let it through below.
+      }
       const expected = writtenByUs.get(norm)
       if (expected !== undefined) {
         try {
-          if (readFileSync(join(repo.root, norm), "utf8") === expected) return
-        } catch {
-          // file removed or unreadable -> treat as external change
+          if (readFileSync(full, "utf8") === expected) return
+          writtenByUs.delete(norm)
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code
+          if (code === "EBUSY" || code === "EACCES" || code === "EPERM") return
+          writtenByUs.delete(norm)
         }
-        writtenByUs.delete(norm)
       }
       pendingPaths.add(norm)
     }
@@ -313,7 +322,7 @@ export async function startLiveServer(options: ServeOptions): Promise<LiveServer
       const full = join(repo.root, relDir)
       if (!existsSync(full)) continue
       try {
-        const w = watch(full, (_ev, name) => scheduleOverviewRefresh(name ? `${relDir}/${String(name)}` : relDir))
+        const w = watch(full, (_ev, name) => scheduleOverviewRefresh(name ? `${relDir}/${String(name)}` : undefined))
         w.on("error", () => {})
         watchers.push(w)
       } catch {

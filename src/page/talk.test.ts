@@ -901,6 +901,7 @@ describe("live local server mode in the page", () => {
       roadmap: [
         { number: 1, id: "climb", note: "First now." },
         { number: 2, id: "ice", note: "Second now." },
+        { number: 1, list: 1, id: "ghost", note: "Later part." },
       ],
     }
     fetchMock.mockResolvedValueOnce({
@@ -913,7 +914,9 @@ describe("live local server mode in the page", () => {
     moveDown!.click()
     await settle()
     expect($(".live-msg[role='alert']").textContent).toContain("Roadmap changed on disk.")
-    // Refreshed roadmap is now shown (2 entries instead of 3, so "Move Ice up" moves index 1 -> 0 with freshHash).
+    // Refreshed roadmap shows all parts (including Race your own ghost in list 1), while arrows stay scoped to list 0 ([1, 0]).
+    expect($(".panel").textContent).toContain("Race your own ghost")
+    expect(shown("button").find((b) => (b.getAttribute("aria-label") ?? "").startsWith("Move Race your own ghost"))).toBeUndefined()
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,

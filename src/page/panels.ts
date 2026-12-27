@@ -169,9 +169,11 @@ export const comparedOf = (P: Overview, pair?: Pair): Compared<Mech | number> | 
     ? P.local?.compared
     : (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
 export const canEditLocal = (s: Shown): boolean => s.live?.source === "local" && !s.pair
-/** Zero-based row indices where each numbered roadmap entry starts (one entry may span multiple mechanic rows). */
+/** Zero-based row indices where each reorderable entry in the first roadmap list starts (one entry may span multiple mechanic rows). */
 export const roadmapEntryStarts = (roadmap: Overview["roadmap"]): number[] =>
-  roadmap.flatMap((r, i) => (i === 0 || roadmap[i - 1]!.number !== r.number ? [i] : []))
+  roadmap.flatMap((r, i) =>
+    (r.list ?? 0) === 0 && (i === 0 || (roadmap[i - 1]!.list ?? 0) !== 0 || roadmap[i - 1]!.number !== r.number) ? [i] : [],
+  )
 
 const ownPlan = (P: Overview, path: string): PlanDoc | undefined =>
   P.plans && Object.hasOwn(P.plans, path) ? P.plans[path] : undefined
@@ -221,7 +223,8 @@ function nextPanel(s: Shown): Panel {
     return out
   }
   const rows = P.roadmap.map((r, i): Row => {
-    const isFirst = i === 0 || P.roadmap[i - 1]!.number !== r.number
+    const isFirst =
+      i === 0 || (P.roadmap[i - 1]!.list ?? 0) !== (r.list ?? 0) || P.roadmap[i - 1]!.number !== r.number
     const num = isFirst ? String(r.number) : " "
     const acts = isFirst ? reorderActs(i) : undefined
     const m = r.id !== undefined ? g.M[r.id] : undefined

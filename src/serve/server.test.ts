@@ -109,7 +109,7 @@ describe("mechanics serve (live local map + safe owner edits)", () => {
 
     // Wait past debounce window: our own writes must not echo back as external watcher changes.
     await new Promise((r) => setTimeout(r, 350))
-    expect(watchedFiles.length).toBe(beforeWatched)
+    expect(watchedFiles.slice(beforeWatched)).toEqual([])
   })
 
   it("watches game code changes so new check contradictions appear without manual refresh", async () => {
@@ -160,7 +160,7 @@ describe("mechanics serve (live local map + safe owner edits)", () => {
       // Commit our dirty owner edits on a new branch -> git HEAD + refs/heads + index change.
       srv.repo.git("checkout", "-b", "feature/watched")
       srv.repo.git("add", "-A")
-      srv.repo.git("commit", "-m", "Commit watched edits")
+      srv.repo.git("-c", "user.name=Hopper", "-c", "user.email=hopper@example.com", "commit", "-m", "Commit watched edits")
 
       const eventText = await waitForOverviewEvent()
       expect(eventText).toContain("event: overview")
