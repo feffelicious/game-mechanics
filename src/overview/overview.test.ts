@@ -168,8 +168,14 @@ describe("an open change", () => {
     expect(changesMissing).toBe("Not fetched, and so not here: #15.")
   })
 
-  it("that edits only a plan touches no mechanic", () => {
-    expect(change(18)).toMatchObject({ notice: "none", compared: { plans: ["climb"], mark: {}, files: 0 } })
+  it("that edits only a plan touches no mechanic, and carries a plan diff", () => {
+    const c = change(18)
+    expect(c).toMatchObject({ notice: "none", compared: { plans: ["climb"], mark: {}, files: 0 } })
+    expect(c.compared.planDiffs?.["docs/plans/1-climb.md"]).toMatchObject({
+      before: { title: "Climb" },
+      after: { title: "Climb" },
+    })
+    expect(P.plans?.["docs/plans/1-climb.md"]).toMatchObject({ title: "Climb" })
   })
 })
 

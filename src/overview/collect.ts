@@ -6,9 +6,9 @@ import type { Config, Found, Mechanic, Source } from "../types.ts"
 import { valuesOf } from "../values.ts"
 import { answersOf } from "./answers.ts"
 import { compare, type Side } from "./compare.ts"
-import { mechOf, noticeOf, roadmapOf, saysOf } from "./describe.ts"
+import { mechOf, noticeOf, planOf, roadmapOf, saysOf } from "./describe.ts"
 import type { Pull, Repo } from "./repo.ts"
-import type { Change, Mech, Overview, Step } from "./types.ts"
+import type { Change, Mech, Overview, PlanDoc, Step } from "./types.ts"
 
 /** Changes that went in which the page can open one by one. A longer absence is still compared whole. */
 const MOST_STEPS = 150
@@ -49,6 +49,20 @@ export function collect(asked: Asked): Overview {
     return Object.fromEntries(raw.map((m) => [m.id, mechOf(m, folder, ids, config.plans?.folder ?? folder, found, groups)]))
   }
 
+  const plansOf = (rawPlans: Record<string, string>, config: Config, ids: ReadonlySet<string>): Record<string, PlanDoc> => {
+    const planDir = config.plans?.folder
+    if (!planDir) return {}
+    const ignored = new Set(config.plans?.ignore ?? [])
+    return Object.fromEntries(
+      Object.entries(rawPlans)
+        .filter(([name]) => !ignored.has(name))
+        .map(([name, text]) => {
+          const path = `${planDir}/${name}`
+          return [path, planOf(path, text, folder, ids)]
+        }),
+    )
+  }
+
   /** The game at a commit, or in a tree that a merge would make. */
   const version = (at: string): Version => {
     const before = kept.get(at)
@@ -56,7 +70,8 @@ export function collect(asked: Asked): Overview {
     const files = inCommit(repo.root, at)
     let made: Version
     if (files.exists(`${folder}/${CONFIG}`)) {
-      const { mechanics: raw, ...l } = loadAndCheck(files, folder)
+      const { mechanics: raw, plans: rawPlans, ...l } = loadAndCheck(files, folder)
+      const ids = new Set(raw.map((m) => m.id))
       made = {
         ...l,
         files,
@@ -65,6 +80,7 @@ export function collect(asked: Asked): Overview {
         has: files.exists,
         values: valuesOf(files, l.config, l.found),
         mechanics: mechsOf(raw, l.config, l.found),
+        plans: plansOf(rawPlans, l.config, ids),
       }
     } else {
       // From before the mechanics had files: today's words, and only what the code itself can say about then.
@@ -254,6 +270,7 @@ export function collect(asked: Asked): Overview {
   const shared = loose.filter((f) => holds(Object.values(config.shared ?? {}).flat(), f)).length
   const idOf = (file: string) =>
     file.startsWith(`${folder}/`) && ids.has(file.slice(folder.length + 1, -3)) ? { id: file.slice(folder.length + 1, -3) } : {}
+  const hasPlans = now.plans && Object.keys(now.plans).length > 0
   return {
     title: config.title,
     project: repo.project(folder, asked.page),
@@ -263,8 +280,10 @@ export function collect(asked: Asked): Overview {
     links: asked.links,
     ...(asked.page !== undefined ? { repo: asked.page } : {}),
     folder,
+    ...(config.plans?.folder !== undefined ? { plansFolder: config.plans.folder } : {}),
     areas: config.areas,
     mechanics: now.mechanics,
+    ...(hasPlans ? { plans: now.plans } : {}),
     roadmap: road.rows,
     todo: road.todo,
     problems: now.problems.map((x) => ({ ...idOf(x.file), ...x })),
@@ -289,6 +308,15 @@ export function collect(asked: Asked): Overview {
       if (!head.files.exists(path)) delete raw[id]
       else if (head.told && head.raw.some((m) => m.id === id)) raw[id] = parseMechanic(id, head.files.read([path])[0]!).mechanic!
     }
+    const plans: Record<string, PlanDoc> = { ...(from.plans ?? {}) }
+    const planDir = from.config.plans?.folder
+    if (planDir) {
+      for (const { path } of changed) {
+        if (!path.startsWith(`${planDir}/`) || !path.endsWith(".md")) continue
+        if (!head.plans?.[path]) delete plans[path]
+        else plans[path] = head.plans[path]!
+      }
+    }
     const values = new Map(from.values)
     for (const [name, v] of head.values) if (start.values.get(name)?.value !== v.value || !start.values.has(name)) values.set(name, v)
     for (const name of start.values.keys()) if (!head.values.has(name)) values.delete(name)
@@ -300,6 +328,6 @@ export function collect(asked: Asked): Overview {
         return value === undefined ? { name } : { name, value }
       })
     }
-    return { ...head, told: true, raw: Object.values(raw), mechanics, values, problems: from.problems }
+    return { ...head, told: true, raw: Object.values(raw), mechanics, plans, values, problems: from.problems }
   }
 }

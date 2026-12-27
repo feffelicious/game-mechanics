@@ -1053,4 +1053,28 @@ describe("the page", () => {
     expect(button("Open changes that touch it").getAttribute("aria-expanded")).toBe("true")
     expect(button("Read more, and where its code is").getAttribute("aria-expanded")).toBe("true")
   })
+
+  it("opens bundled plans inline and toggles word-by-word plan diffs", () => {
+    expect(hashOf(opening(P, "#plan=docs%2Fplans%2F1-climb.md"))).toBe("#plan=docs%2Fplans%2F1-climb.md")
+    location.hash = "#mechanic=climb"
+    open()
+    button("Read more, and where its code is").click()
+    button("Plan 1: climb").click()
+    expect(title()).toBe("Climb")
+    expect($(".panel").textContent).toContain("Mechanics using this plan")
+    expect($(".panel").textContent).toContain("Wall climb")
+
+    // In PR #18, the plan diff opens word by word and toggles cleanly back and forth.
+    location.hash = "#change=18"
+    open()
+    expect($(".panel").textContent).toContain("Plans changed")
+    button("Climb").click()
+    expect(title()).toBe("Climb")
+    expect($(".panel").textContent).toContain("Showing changes word by word")
+    button("Show only the new text").click()
+    expect($(".panel").textContent).not.toContain("Showing changes word by word")
+    expect(button("Show what changed in the plan")).toBeDefined()
+    button("Show what changed in the plan").click()
+    expect($(".panel").textContent).toContain("Showing changes word by word")
+  })
 })

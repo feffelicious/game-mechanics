@@ -1,7 +1,7 @@
 /** Turning files written for people into the pieces the page shows. No git and no disk: text in, data out. */
 import { resolveLink } from "../check.ts"
 import type { Found, Mechanic } from "../types.ts"
-import type { Mech, RoadmapRow, Section, Switch } from "./types.ts"
+import type { Mech, PlanDoc, RoadmapRow, Section, Switch } from "./types.ts"
 
 const LINK = /\[([^\]]+)\]\(([^)\s]+)\)/g
 /** What a paragraph of links to the design begins with. */
@@ -10,12 +10,12 @@ const DESIGN = /^Design:\s*/
 const PLAYERS = /\bplayers?\b/i
 const PLAYERS_FIRST = /^what changes for players$/i
 
-/** Lead every link in a file of `folder` to its target: `#id` for a mechanic beside it, else a path from the root. */
-export function leadLinks(text: string, folder: string, ids: ReadonlySet<string>): string {
+/** Lead every link in a file of `fromFolder` to its target: `#id` for a mechanic in `mechFolder`, else a path from the root. */
+export function leadLinks(text: string, fromFolder: string, ids: ReadonlySet<string>, mechFolder = fromFolder): string {
   return text.replace(LINK, (whole, words: string, to: string) => {
     if (/^[a-z][a-z+.-]*:/i.test(to) || to.startsWith("#")) return whole
-    const path = resolveLink(folder, to)
-    const id = path.startsWith(`${folder}/`) && path.endsWith(".md") ? path.slice(folder.length + 1, -3) : ""
+    const path = resolveLink(fromFolder, to)
+    const id = path.startsWith(`${mechFolder}/`) && path.endsWith(".md") ? path.slice(mechFolder.length + 1, -3) : ""
     const anchor = to.includes("#") ? to.slice(to.indexOf("#")) : ""
     return ids.has(id) ? `[${words}](#${id})` : `[${words}](${path}${anchor})`
   })
@@ -47,6 +47,26 @@ export function sectionsOf(markdown: string): (Section & { level: number })[] {
     }
   }
   return out
+}
+
+/** A plan file as the page shows it: its title, intro, and headings, with mechanic links led to `#id`. */
+export function planOf(path: string, markdown: string, mechFolder: string, ids: ReadonlySet<string>): PlanDoc {
+  const fromFolder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""
+  const all = sectionsOf(leadLinks(markdown, fromFolder, ids, mechFolder))
+  const [intro, first, ...after] = all
+  const isTopTitle = first !== undefined && first.level === 1 && intro!.text.length === 0 && intro!.points.length === 0
+  const file = path.slice(path.lastIndexOf("/") + 1)
+  const title = isTopTitle ? first.title : file.replace(/\.md$/i, "")
+  const text = isTopTitle ? first.text : intro!.text
+  const points = isTopTitle ? first.points : intro!.points
+  const rest = isTopTitle ? after : first ? [first, ...after] : []
+  return {
+    path,
+    title,
+    text,
+    points,
+    sections: rest.map(({ title: t, text: tx, points: pts }) => ({ title: t, text: tx, points: pts })),
+  }
 }
 
 /** A mechanic as the page shows it. `found` is what the config's patterns found in the code. */

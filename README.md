@@ -45,6 +45,8 @@ hand. The only thing you can add is [comments](#comments), and they change nothi
   through changed notes, and `+`, `-` or `0` to zoom.
 - **Click a note to pick it up.** Its card is then in the middle, what it needs on its left and what relies on it on its
   right. The rest wait in piles along the bottom. Escape, or **Whole wall**, puts it back.
+- **Read plans inline.** Plan files linked from a mechanic open directly in a side panel, with word-by-word diffs when a
+  pull request or merged change edits them.
 - **What's next** lists the roadmap beside the wall, and numbers the notes by it.
 - **Changes** lists the open pull requests by what players will notice. Choose one, and the wall shows the game with it in:
   what it changes keeps its colour, and an outline is what relies on that. **Before** and **After** go between the two.

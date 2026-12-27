@@ -55,6 +55,17 @@ export type Loose = { path: string; lines: number; shared: boolean; file?: "new"
 /** A name in the code that came, went or got another value. `what` is the config's word for it. */
 export type Value = { name: string; what: string; was?: string; is?: string; how: "new" | "gone" | "changed" }
 
+/** A plan document parsed into sections so the page can show and diff it inline. */
+export type PlanDoc = {
+  path: string
+  title: string
+  text: string[]
+  points: string[]
+  sections: Section[]
+}
+
+export type PlanDiff = { before?: PlanDoc; after?: PlanDoc }
+
 /** Two versions of the game, and what lies between them. */
 export type Compared<M = Mech> = {
   /** The mechanics of either side that are not as they are now. Null: not there. */
@@ -74,6 +85,8 @@ export type Compared<M = Mech> = {
   flipped: Record<string, "on" | "off">
   /** Mechanics whose plan was edited. */
   plans: string[]
+  /** Plan documents that changed between the two versions, by repo-relative path. */
+  planDiffs?: Record<string, PlanDiff>
   /** How strongly each mechanic is marked: a large part of the change, a small one, or it relies on one that changed. */
   mark: Record<string, "big" | "small" | "may">
   /** So much changed that nearly everything relies on it, and "may" is left out. */
@@ -147,8 +160,12 @@ export type Overview = {
   repo?: string
   /** The mechanics' folder. */
   folder: string
+  /** The plans' folder, when configured. */
+  plansFolder?: string
   areas: Record<string, string>
   mechanics: Record<string, Mech>
+  /** Parsed plan documents by repo-relative path, for inline reading and diffing. */
+  plans?: Record<string, PlanDoc>
   roadmap: RoadmapRow[]
   todo: Section[]
   problems: { id?: string; file: string; say: string }[]

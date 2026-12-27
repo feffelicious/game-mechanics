@@ -198,7 +198,8 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       page.at = to.mech
       if (been >= 0) backTo(page.past.length - trail().length + been)
       else go({ view: { k: "mech", id: to.mech } })
-    } else if ("talk" in to) go({ view: { k: "talk" } })
+    } else if ("plan" in to) go({ view: { k: "plan", path: to.plan } })
+    else if ("talk" in to) go({ view: { k: "talk" } })
     else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
 
@@ -221,6 +222,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           !(was.k === "results" && page.view.k === "results") &&
           (was.k !== page.view.k ||
             (was.k === "mech" && page.view.k === "mech" && was.id !== page.view.id) ||
+            (was.k === "plan" && page.view.k === "plan" && was.path !== page.view.path) ||
             !samePair(pair, page.pair))
         const nextHash = hashOf(page) || location.pathname + location.search
         if (pushes) history.pushState(null, "", nextHash)
@@ -1753,11 +1755,13 @@ export function opening(P: Overview, hash: string): Look {
         ? { since: true }
         : undefined
   const id = words.get("mechanic")
+  const plan = words.get("plan")
   const view = words.get("view")
   const state = words.get("state")
   const lit = state !== null && Object.hasOwn(LITS, state) ? (state as Lit) : undefined
   if (pair) Object.assign(at, { pair, view: { k: "cmp" }, ...(words.get("side") === "before" ? { after: false } : {}) })
   if (id !== null && layOut(P, comparedOf(P, pair)).M[id]) return { ...at, view: { k: "mech", id } }
+  if (plan !== null && (P.plans?.[plan] || comparedOf(P, pair)?.planDiffs?.[plan])) return { ...at, view: { k: "plan", path: plan } }
   const q = words.get("find")
   if (q || lit) return { ...at, ...(q ? { q } : {}), ...(lit ? { lit } : {}), view: { k: "results" } }
   if (view === "comments") return { ...at, view: { k: "talk" } }
@@ -1772,6 +1776,7 @@ export function hashOf(at: Look): string {
   if (at.pair && "since" in at.pair) words.set("since", "")
   if (at.pair && !at.after) words.set("side", "before")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)
+  if (at.view.k === "plan") words.set("plan", at.view.path)
   if (at.view.k === "results" && at.q) words.set("find", at.q)
   if (at.view.k === "results" && at.lit) words.set("state", at.lit)
   if (at.view.k === "talk") words.set("view", "comments")
