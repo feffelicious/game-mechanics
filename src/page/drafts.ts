@@ -508,12 +508,8 @@ function draftPanel(s: Shown, c: Change, today: string): Panel {
   const lead = {
     title:
       comments.length === 0 ? c.title : agreed !== undefined ? `Agreed ${day(agreed)}: the draft for ${whose}` : `A draft for ${whose}`,
-    meta: `It ${does.length > 0 ? listed(does) : "changes no note"}. ${D.files === 0 ? "Nothing in the game has changed. " : ""}${comments.length > 0 ? `${isAllMine ? "Your words are" : "The comments are"} in the bubbles, the agent’s answers under them.` : ""}`.trim(),
+    meta: `It ${does.length > 0 ? listed(does) : "changes no note"}. ${D.files === 0 ? "Nothing in the game has changed. " : ""}${comments.length > 0 ? `${isAllMine ? "Your words are" : "The comments are"} in the bubbles, the agent’s answers under them.${agreed === undefined ? " What to do next is under the last one." : ""}` : ""}`.trim(),
     groups: groups(
-      ...deciding(s, c, today, fates),
-      begunOn(s, (b) => !!b.draft && b.pull === c.number && b.note !== undefined),
-    ),
-    rest: groups(
       ...answered,
       text.length > 0 && { look: "ruled", title: "More from the agent", text: text.map(W) },
       comments.length > 0 &&
@@ -523,6 +519,9 @@ function draftPanel(s: Shown, c: Change, today: string): Panel {
           text: [x("For what is on none of its notes.")],
           field: fieldOf(s, targetOf(s), "Comment on the draft"),
         },
+      begunOn(s, (b) => !!b.draft && b.pull === c.number && b.note !== undefined),
+      // Under all there is to read, so that nobody agrees to what they haven't seen.
+      ...deciding(s, c, today, fates).map((q, i): Group => (i === 0 ? { look: "ruled", id: "next", ...q } : q)),
     ),
     covered: new Set(comments.flatMap((a) => a.changed)),
   }

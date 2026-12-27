@@ -116,7 +116,7 @@ export type Shown = {
   lit?: Lit
   talk?: Speech
   /** A draft's own words, which stand before what any change says. */
-  lead?: { title: string; meta: string; groups: Group[]; rest: Group[]; covered: ReadonlySet<string> }
+  lead?: { title: string; meta: string; groups: Group[]; covered: ReadonlySet<string> }
 }
 /** The comments, as the page has them. */
 export type Speech = {
@@ -781,10 +781,9 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
       title: lead?.title ?? c.title,
       meta: `#${c.number}${c.draft ? ", a draft" : ""}, opened ${dayAndYear(c.opened)}.${lead ? ` ${lead.meta}` : reachOf}${part}`,
       groups: groups(
-        ...(lead?.groups ?? []),
         !lead && says,
         c.breaks.length > 0 && { title: "The check would fail", look: "bad", text: c.breaks.map(W) },
-        ...(lead?.rest ?? []),
+        ...(lead?.groups ?? []),
         !!lead && !!c.says && says,
         ...body,
         ...beside(P, c, files),
