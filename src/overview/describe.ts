@@ -1,7 +1,7 @@
 /** Turning files written for people into the pieces the page shows. No git and no disk: text in, data out. */
 import { resolveLink } from "../check.ts"
 import type { Found, Mechanic } from "../types.ts"
-import type { Mech, PlanDoc, RoadmapRow, Section, Switch } from "./types.ts"
+import type { Mech, PlanBlock, PlanDoc, PlanSection, RoadmapRow, Section, Switch } from "./types.ts"
 
 const LINK = /\[([^\]]+)\]\(([^)\s]+)\)/g
 /** What a paragraph of links to the design begins with. */
@@ -49,23 +49,130 @@ export function sectionsOf(markdown: string): (Section & { level: number })[] {
   return out
 }
 
-/** A plan file as the page shows it: its title, intro, and headings, with mechanic links led to `#id`. */
+const isTableRow = (line: string) => /^\s*\|/.test(line)
+const isTableSep = (line: string) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line)
+
+/**
+ * A plan file as the page shows it: title, intro, and sections with paragraphs, ordered/nested/checkbox list items,
+ * markdown tables, and fenced code blocks preserved verbatim so no numbers or code vanish from reading or diffing.
+ */
 export function planOf(path: string, markdown: string, mechFolder: string, ids: ReadonlySet<string>): PlanDoc {
   const fromFolder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""
-  const all = sectionsOf(leadLinks(markdown, fromFolder, ids, mechFolder))
-  const [intro, first, ...after] = all
-  const isTopTitle = first !== undefined && first.level === 1 && intro!.text.length === 0 && intro!.points.length === 0
+  const lead = (s: string) => leadLinks(s, fromFolder, ids, mechFolder)
+  const rawLines = markdown.split(/\r?\n/)
+  const out: (PlanSection & { level: number })[] = [{ level: 0, title: "", blocks: [] }]
+  let open: PlanBlock | undefined
+  let inComment = false
+
+  for (let i = 0; i < rawLines.length; i++) {
+    let line = rawLines[i]!
+    const here = out[out.length - 1]!
+
+    // Strip HTML comments outside fenced blocks.
+    if (inComment) {
+      const end = line.indexOf("-->")
+      if (end < 0) continue
+      line = line.slice(end + 3)
+      inComment = false
+      if (line.trim() === "") {
+        open = undefined
+        continue
+      }
+    }
+    const fenceOpen = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fenceOpen) {
+      open = undefined
+      const marker = fenceOpen[1]!
+      const lang = fenceOpen[2]!.trim()
+      const closeRe = new RegExp(`^\\s*${marker[0]}{${marker.length},}\\s*$`)
+      const body: string[] = []
+      while (++i < rawLines.length && !closeRe.test(rawLines[i]!)) body.push(rawLines[i]!)
+      here.blocks.push({ k: "pre", text: body.join("\n"), ...(lang ? { lang } : {}) })
+      continue
+    }
+
+    // Inline or multi-line HTML comments outside code blocks.
+    line = line.replace(/<!--[\s\S]*?-->/g, "")
+    const commentStart = line.indexOf("<!--")
+    if (commentStart >= 0) {
+      line = line.slice(0, commentStart)
+      inComment = true
+      if (line.trim() === "") {
+        open = undefined
+        continue
+      }
+    }
+
+    const heading = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line)
+    if (heading) {
+      out.push({ level: heading[1]!.length, title: lead(heading[2]!), blocks: [] })
+      open = undefined
+      continue
+    }
+
+    if (line.trim() === "") {
+      open = undefined
+      continue
+    }
+
+    // Markdown table: either leading `|` rows or header row containing `|` followed by a separator row.
+    if (isTableRow(line) || (line.includes("|") && i + 1 < rawLines.length && isTableSep(rawLines[i + 1]!))) {
+      open = undefined
+      const rows: string[] = [line.trimEnd()]
+      while (i + 1 < rawLines.length) {
+        const next = rawLines[i + 1]!
+        if (next.trim() === "" || (!isTableRow(next) && !next.includes("|"))) break
+        rows.push(next.trimEnd())
+        i++
+      }
+      here.blocks.push({ k: "pre", table: true, text: rows.join("\n") })
+      continue
+    }
+
+    const item = /^(\s*)(?:([-*+])|(\d+[.)]))\s+(.+)$/.exec(line)
+    if (item) {
+      const indent = item[1]!.replace(/\t/g, "  ").length
+      const depth = Math.min(4, Math.floor(indent / 2))
+      const num = item[3]
+      let body = item[4]!.trim()
+      let checked: boolean | undefined
+      const box = /^\[([ xX])\]\s+(.*)$/.exec(body)
+      if (box) {
+        checked = box[1] !== " "
+        body = box[2]!.trim()
+      }
+      const block: PlanBlock = {
+        k: "li",
+        text: lead(body),
+        depth,
+        ...(num !== undefined ? { num } : {}),
+        ...(checked !== undefined ? { checked } : {}),
+      }
+      here.blocks.push(block)
+      open = block
+      continue
+    }
+
+    if (open && (open.k === "p" || open.k === "li")) {
+      open.text += ` ${lead(line.trim())}`
+    } else {
+      const block: PlanBlock = { k: "p", text: lead(line.trim()) }
+      here.blocks.push(block)
+      open = block
+    }
+  }
+
+  const [intro, first, ...after] = out
+  const isTopTitle = first !== undefined && first.level === 1 && intro!.blocks.length === 0
   const file = path.slice(path.lastIndexOf("/") + 1)
   const title = isTopTitle ? first.title : file.replace(/\.md$/i, "")
-  const text = isTopTitle ? first.text : intro!.text
-  const points = isTopTitle ? first.points : intro!.points
+  const blocks = isTopTitle ? first.blocks : intro!.blocks
   const rest = isTopTitle ? after : first ? [first, ...after] : []
   return {
     path,
     title,
-    text,
-    points,
-    sections: rest.map(({ title: t, text: tx, points: pts }) => ({ title: t, text: tx, points: pts })),
+    blocks,
+    sections: rest.map(({ title: t, blocks: b }) => ({ title: t, blocks: b })),
   }
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import vm from "node:vm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { leadLinks, noticeOf, roadmapOf, saysOf, sectionsOf } from "./describe.ts"
+import { leadLinks, noticeOf, planOf, roadmapOf, saysOf, sectionsOf } from "./describe.ts"
 import { hopper, type Hopper } from "./hopper.fixture.ts"
 import { html, script } from "./html.ts"
 import type { Pull } from "./repo.ts"
@@ -254,6 +254,76 @@ describe("reading what people wrote", () => {
     const { rows, todo } = roadmapOf("1. [Ice](ice.md)\n   on every\n   level.\n", "docs/mechanics", new Set(["ice"]))
     expect(rows).toEqual([{ number: 1, id: "ice", note: "On every level." }])
     expect(todo).toEqual([])
+  })
+  it("preserves code blocks, tables, numbered steps, nested items, and checkboxes in plans", () => {
+    const md = [
+      "# Climb plan",
+      "",
+      "1. First step",
+      "   - Nested bullet",
+      "2. [ ] Todo step",
+      "3. [x] Done step",
+      "",
+      "## Numbers",
+      "",
+      "| Stat | Value |",
+      "|---|---|",
+      "| Grip | 3 |",
+      "",
+      "```gdscript",
+      "const GRIP = 3",
+      "```",
+    ].join("\n")
+    const doc = planOf("docs/plans/1-climb.md", md, "docs/mechanics", new Set(["climb"]))
+    expect(doc.title).toBe("Climb plan")
+    expect(doc.blocks).toEqual([
+      { k: "li", text: "First step", depth: 0, num: "1." },
+      { k: "li", text: "Nested bullet", depth: 1 },
+      { k: "li", text: "Todo step", depth: 0, num: "2.", checked: false },
+      { k: "li", text: "Done step", depth: 0, num: "3.", checked: true },
+    ])
+    expect(doc.sections).toEqual([
+      {
+        title: "Numbers",
+        blocks: [
+          { k: "pre", table: true, text: "| Stat | Value |\n|---|---|\n| Grip | 3 |" },
+          { k: "pre", lang: "gdscript", text: "const GRIP = 3" },
+        ],
+      },
+    ])
+  })
+  it("detects table-only and code-only plan edits and pools step plan snapshots", () => {
+    const git = (...a: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], {
+        cwd: game.root,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim()
+    const planPath = join(game.root, "docs/plans/1-climb.md")
+    const was = git("rev-parse", "HEAD")
+    try {
+      const v1 = "# Climb\n\n| Stat | Value |\n|---|---|\n| Grip | 3 |\n\n```\nold\n```\n"
+      const v2 = "# Climb\n\n| Stat | Value |\n|---|---|\n| Grip | 9 |\n\n```\nnew\n```\n"
+      writeFileSync(planPath, v1)
+      git("add", "docs/plans/1-climb.md")
+      git("commit", "-q", "-m", "Add table and code to climb plan")
+      const c1 = git("rev-parse", "HEAD")
+      writeFileSync(planPath, v2)
+      git("add", "docs/plans/1-climb.md")
+      git("commit", "-q", "-m", "Update table 3 to 9 and code old to new")
+      const c2 = git("rev-parse", "HEAD")
+      const data = game.ask({ now: c2, last: was })
+      const step2 = data.steps.find((s) => s.id === c2.slice(0, 8))!
+      const step1 = data.steps.find((s) => s.id === c1.slice(0, 8))!
+      expect(step2.compared.planDiffs?.["docs/plans/1-climb.md"]).toBeDefined()
+      expect(typeof step2.compared.planDiffs?.["docs/plans/1-climb.md"]?.before).toBe("number")
+      expect(typeof step2.compared.planDiffs?.["docs/plans/1-climb.md"]?.after).toBe("number")
+      // Shared snapshot between step1.after and step2.before points to the same planPool entry.
+      expect(step1.compared.planDiffs?.["docs/plans/1-climb.md"]?.after).toBe(step2.compared.planDiffs?.["docs/plans/1-climb.md"]?.before)
+      expect(data.planPool?.length).toBe(3)
+    } finally {
+      git("reset", "-q", "--hard", was)
+    }
   })
   it("knows whether players will notice from the author's words", () => {
     const notice = (body: string) => noticeOf(saysOf(body), true)

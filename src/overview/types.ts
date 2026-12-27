@@ -55,19 +55,26 @@ export type Loose = { path: string; lines: number; shared: boolean; file?: "new"
 /** A name in the code that came, went or got another value. `what` is the config's word for it. */
 export type Value = { name: string; what: string; was?: string; is?: string; how: "new" | "gone" | "changed" }
 
-/** A plan document parsed into sections so the page can show and diff it inline. */
+/** A block inside a plan document: paragraph, list item (ordered/nested/checkbox), or preformatted code/table block. */
+export type PlanBlock =
+  | { k: "p"; text: string }
+  | { k: "li"; text: string; depth: number; num?: string; checked?: boolean }
+  | { k: "pre"; text: string; lang?: string; table?: true }
+
+export type PlanSection = { title: string; blocks: PlanBlock[] }
+
+/** A plan document parsed into blocks and sections so the page can show and diff it inline without dropping code or tables. */
 export type PlanDoc = {
   path: string
   title: string
-  text: string[]
-  points: string[]
-  sections: Section[]
+  blocks: PlanBlock[]
+  sections: PlanSection[]
 }
 
-export type PlanDiff = { before?: PlanDoc; after?: PlanDoc }
+export type PlanDiff<D = PlanDoc> = { before?: D; after?: D }
 
 /** Two versions of the game, and what lies between them. */
-export type Compared<M = Mech> = {
+export type Compared<M = Mech, D = [M] extends [Mech] ? PlanDoc : PlanDoc | number> = {
   /** The mechanics of either side that are not as they are now. Null: not there. */
   before: Record<string, M | null>
   after: Record<string, M | null>
@@ -86,7 +93,7 @@ export type Compared<M = Mech> = {
   /** Mechanics whose plan was edited. */
   plans: string[]
   /** Plan documents that changed between the two versions, by repo-relative path. */
-  planDiffs?: Record<string, PlanDiff>
+  planDiffs?: Record<string, PlanDiff<D>>
   /** How strongly each mechanic is marked: a large part of the change, a small one, or it relies on one that changed. */
   mark: Record<string, "big" | "small" | "may">
   /** So much changed that nearly everything relies on it, and "may" is left out. */
@@ -98,7 +105,7 @@ export type Compared<M = Mech> = {
 }
 
 /** What went into the main branch in one go. */
-export type Step = { id: string; at: string; title: string; number?: number; compared: Compared<Mech | number> }
+export type Step = { id: string; at: string; title: string; number?: number; compared: Compared<Mech | number, PlanDoc | number> }
 
 /** One of the owner's comments, as the agent answers it in the description of its draft. */
 export type Answer = {
@@ -141,7 +148,7 @@ export type Change = {
   apart?: true
   /** How many changes have gone in since it began. */
   behind: number
-  compared: Compared
+  compared: Compared<Mech, PlanDoc>
 }
 
 export type RoadmapRow = { number: number; id?: string; title?: string; note: string }
@@ -178,9 +185,11 @@ export type Overview = {
   /** Why the open changes, or some of them, are missing. */
   changesMissing?: string
   /** Everything that went in since the last look, or in the last week when there was none. */
-  since?: { id: string; at: string; looked: boolean; count: number; compared: Compared }
+  since?: { id: string; at: string; looked: boolean; count: number; compared: Compared<Mech, PlanDoc> }
   /** The same, one by one, newest first. The oldest are left out when there are very many. */
   steps: Step[]
   /** Deduplicated mechanic snapshots referenced by index from `steps`. */
   pool?: Mech[]
+  /** Deduplicated plan snapshots referenced by index from `steps`. */
+  planPool?: PlanDoc[]
 }

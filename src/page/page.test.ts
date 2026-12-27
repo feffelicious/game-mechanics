@@ -147,7 +147,7 @@ describe("the wall", () => {
 
   it("keeps the notes around a card in place when what it needs changes", () => {
     const stomp: Mech = { ...P.mechanics["stomp"]!, needs: ["run"] }
-    const D: Compared = { ...comparedOf(P, { change: 14 })!, before: {}, after: { stomp } }
+    const D: Compared<Mech | number> = { ...comparedOf(P, { change: 14 })!, before: {}, after: { stomp } }
     const [before, after] = [false, true].map((side) => layOut(P, D, side)) as [Layout, Layout]
     const held = heldOf(before, "stomp", LAPTOP, 300)
     expect(held).toEqual(heldOf(after, "stomp", LAPTOP, 300))
@@ -1076,5 +1076,67 @@ describe("the page", () => {
     expect(button("Show what changed in the plan")).toBeDefined()
     button("Show what changed in the plan").click()
     expect($(".panel").textContent).toContain("Showing changes word by word")
+
+    // Prototype properties like #plan=constructor must not open a blank plan panel.
+    expect(opening(P, "#plan=constructor").view).toEqual({ k: "wall" })
+  })
+
+  it("renders preformatted table/code diffs and ordered/nested/checkbox lists in plans", () => {
+    const beforePlan = {
+      path: "docs/plans/1-climb.md",
+      title: "Climb",
+      blocks: [
+        { k: "li" as const, text: "First step", depth: 0, num: "1." },
+        { k: "li" as const, text: "Sub-step", depth: 1 },
+        { k: "li" as const, text: "Verify grip", depth: 0, checked: false },
+      ],
+      sections: [
+        {
+          title: "Numbers",
+          blocks: [
+            { k: "pre" as const, table: true as const, text: "| Stat | Value |\n|---|---|\n| Grip | 3 |" },
+            { k: "pre" as const, lang: "gd", text: "const MODE = 'old'" },
+          ],
+        },
+      ],
+    }
+    const afterPlan = {
+      ...beforePlan,
+      blocks: [
+        beforePlan.blocks[0]!,
+        beforePlan.blocks[1]!,
+        { k: "li" as const, text: "Verify grip", depth: 0, checked: true },
+      ],
+      sections: [
+        {
+          title: "Numbers",
+          blocks: [
+            { k: "pre" as const, table: true as const, text: "| Stat | Value |\n|---|---|\n| Grip | 9 |" },
+            { k: "pre" as const, lang: "gd", text: "const MODE = 'new'" },
+          ],
+        },
+      ],
+    }
+    const withPlan: Overview = {
+      ...P,
+      plans: { ...P.plans, "docs/plans/1-climb.md": afterPlan },
+      changes: P.changes.map((c) =>
+        c.number === 18
+          ? { ...c, compared: { ...c.compared, planDiffs: { "docs/plans/1-climb.md": { before: beforePlan, after: afterPlan } } } }
+          : c,
+      ),
+    }
+    location.hash = "#change=18&plan=docs%2Fplans%2F1-climb.md"
+    open(withPlan)
+    const pres = [...document.querySelectorAll(".plan-pre")]
+    expect(pres).toHaveLength(2)
+    expect(pres[0]!.querySelector("del")!.textContent).toContain("3")
+    expect(pres[0]!.querySelector("ins")!.textContent).toContain("9")
+    expect(pres[1]!.querySelector("del")!.textContent).toContain("old")
+    expect(pres[1]!.querySelector("ins")!.textContent).toContain("new")
+    const items = [...document.querySelectorAll(".pl-li")]
+    expect(items[0]!.querySelector(".pl-mk")!.textContent).toBe("1.")
+    expect(items[1]!.getAttribute("style")).toContain("margin-left:18px")
+    expect(items[2]!.querySelector(".pl-mk")!.textContent).toBe("☑")
   })
 })

@@ -126,6 +126,30 @@ export function collect(asked: Asked): Overview {
         return [id, idx]
       }),
     )
+  const planPool: PlanDoc[] = []
+  const planPoolAt = new Map<string, number>()
+  const internPlan = (doc: PlanDoc): number => {
+    const key = JSON.stringify(doc)
+    let idx = planPoolAt.get(key)
+    if (idx === undefined) {
+      idx = planPool.length
+      planPool.push(doc)
+      planPoolAt.set(key, idx)
+    }
+    return idx
+  }
+  const internPlanDiffs = (diffs: Record<string, { before?: PlanDoc; after?: PlanDoc }> | undefined) =>
+    diffs
+      ? Object.fromEntries(
+          Object.entries(diffs).map(([path, d]) => [
+            path,
+            {
+              ...(d.before ? { before: internPlan(d.before) } : {}),
+              ...(d.after ? { after: internPlan(d.after) } : {}),
+            },
+          ]),
+        )
+      : undefined
   const watchedOf = (c: Config) =>
     new Set([
       ...Object.values(c.owned).flatMap((g) => g.from.map((s) => s.file)),
@@ -157,7 +181,8 @@ export function collect(asked: Asked): Overview {
       }
     }
     const raw = compare(config, now.mechanics, version(prevId), version(c.id), changed, false)
-    const compared = { ...raw, before: intern(raw.before), after: intern(raw.after) }
+    const planDiffs = internPlanDiffs(raw.planDiffs)
+    const compared = { ...raw, before: intern(raw.before), after: intern(raw.after), ...(planDiffs ? { planDiffs } : {}) }
     const { id, at, title, number } = c
     steps.push({ id: short(id), at, title, ...(number !== undefined ? { number } : {}), compared })
   }
@@ -297,6 +322,7 @@ export function collect(asked: Asked): Overview {
     ...(ends ? { since: ends } : {}),
     steps,
     ...(pool.length > 0 ? { pool } : {}),
+    ...(planPool.length > 0 ? { planPool } : {}),
   }
 
   /** `from` with only what a change's author altered between `start` and `head`. */

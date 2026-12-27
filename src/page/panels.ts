@@ -1,5 +1,5 @@
 /** What the lists beside the wall and the card of a note say, as data: a heading and groups of words, points and rows. No page. */
-import type { Change, Compared, Mech, Overview, PlanDoc, Step } from "../overview/types.ts"
+import type { Change, Compared, Mech, Overview, PlanBlock, PlanDiff, PlanDoc, Step } from "../overview/types.ts"
 import { excerpt, paired, reworded, type Piece } from "./diff.ts"
 import { inState, saidOf, search } from "./find.ts"
 import { areaName, mechAt, paintOf, side, type Layout, type Tile } from "./map.ts"
@@ -73,6 +73,11 @@ export type Row = {
   /** Without one it is only read. */
   go?: Go
 }
+/** Rich plan block ready for rendering (paragraphs, ordered/nested/checkbox list items, preformatted code/tables). */
+export type PlanItem =
+  | { k: "p"; bits: Bit[]; is?: "del" | "ins" }
+  | { k: "li"; bits: Bit[]; depth: number; num?: string; checked?: boolean; is?: "del" | "ins" }
+  | { k: "pre"; pieces: Piece[]; lang?: string; table?: true; is?: "del" | "ins" }
 export type Group = {
   title?: string
   swatch?: string
@@ -90,6 +95,7 @@ export type Group = {
   /** Shown only when its heading is pressed. */
   fold?: "changes" | "more" | "task" | "again" | "done" | "backup"
   text?: Bit[][]
+  blocks?: PlanItem[]
   points?: Bit[][]
   rows?: Row[]
   quote?: Bit[]
@@ -141,6 +147,18 @@ export const stepOf = (P: Overview, pair?: Pair): Step | undefined =>
   pair && "step" in pair ? P.steps.find((s) => s.id === pair.step) : undefined
 export const comparedOf = (P: Overview, pair?: Pair): Compared<Mech | number> | undefined =>
   (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
+
+const ownPlan = (P: Overview, path: string): PlanDoc | undefined =>
+  P.plans && Object.hasOwn(P.plans, path) ? P.plans[path] : undefined
+const resolvePlan = (P: Overview, ref: PlanDoc | number | undefined): PlanDoc | undefined =>
+  typeof ref === "number" ? P.planPool?.[ref] : ref
+const ownPlanDiff = (P: Overview, D: Compared<Mech | number> | undefined, path: string): PlanDiff | undefined => {
+  const raw = D?.planDiffs && Object.hasOwn(D.planDiffs, path) ? D.planDiffs[path] : undefined
+  if (!raw) return undefined
+  const before = resolvePlan(P, raw.before)
+  const after = resolvePlan(P, raw.after)
+  return { ...(before ? { before } : {}), ...(after ? { after } : {}) }
+}
 
 const LONG = 8
 /** From this many per cent of a change, a mechanic is a large part of it (the same as in overview/compare.ts). */
@@ -416,16 +434,17 @@ function happened({ P, g, pair, clean }: Shown, D: Compared<Mech | number>, id: 
     )
   if (mark === "may") text.push(`Not changed itself. It relies on ${listed(reliesOn(D, g.M, id))}, so it might be affected.`)
   if (text.length === 0) text.push(c ? "Not touched." : "Nothing about it changed.")
-  const editedPlans = g.M[id]!.plans
-    .filter((p) => !!D.planDiffs?.[p])
-    .map((p): Row => {
-      const d = D.planDiffs![p]!
-      return {
+  const editedPlans = g.M[id]!.plans.flatMap((p): Row[] => {
+    const d = ownPlanDiff(P, D, p)
+    if (!d) return []
+    return [
+      {
         name: d.after?.title ?? d.before?.title ?? planName(p),
         note: !d.before ? "Plan added" : !d.after ? "Plan removed" : "Plan edited — click to read diff",
         go: { plan: p },
-      }
-    })
+      },
+    ]
+  })
   const steps = pair && "since" in pair ? P.steps.filter((t) => t.compared.size[id] || t.compared.stated.some((q) => q.id === id)) : []
   return {
     title: spanOf(P, pair!),
@@ -503,7 +522,7 @@ function mechPanel(s: Shown, id: string): Panel {
     const what = [size[id] && "its code", stated.some((t) => t.id === id) && "its file", plans.includes(id) && "its plan"].filter(Boolean)
     return what.length > 0 ? [{ name: c.title, note: [`#${c.number}`, ...what].join(", "), go: { change: c.number } }] : []
   })
-  const hasPlanInline = (p: string) => !!(P.plans?.[p] || D?.planDiffs?.[p]?.after || D?.planDiffs?.[p]?.before)
+  const hasPlanInline = (p: string) => !!(ownPlan(P, p) || ownPlanDiff(P, D, p)?.after || ownPlanDiff(P, D, p)?.before)
   const links = [
     ...m.design.map(([words, to]): Bit => ({ k: capital(words), href: outside(P, to) })),
     ...m.plans.map((p): Bit => (hasPlanInline(p) ? { k: planName(p), go: { plan: p } } : { k: planName(p), href: outside(P, p) })),
@@ -791,11 +810,17 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
     unknown,
   ]
 
-  const planRows = Object.entries(D.planDiffs ?? {}).map(([path, diff]): Row => ({
-    name: diff.after?.title ?? diff.before?.title ?? planName(path),
-    note: !diff.before ? "Plan added" : !diff.after ? "Plan removed" : "Plan edited — click to read diff",
-    go: { plan: path },
-  }))
+  const planRows = Object.keys(D.planDiffs ?? {}).flatMap((path): Row[] => {
+    const diff = ownPlanDiff(P, D, path)
+    if (!diff) return []
+    return [
+      {
+        name: diff.after?.title ?? diff.before?.title ?? planName(path),
+        note: !diff.before ? "Plan added" : !diff.after ? "Plan removed" : "Plan edited — click to read diff",
+        go: { plan: path },
+      },
+    ]
+  })
 
   if (c) {
     return {
@@ -842,12 +867,12 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
   }
 }
 
-/** Inline plan reader with word-by-word diff when a comparison edited the plan. */
+/** Inline plan reader with word-by-word diff (including code blocks, tables, numbered/nested lists, and checkboxes). */
 function planPanel(s: Shown, path: string): Panel {
   const { P, g, pair, after, clean } = s
   const D = comparedOf(P, pair)
-  const diff = D?.planDiffs?.[path]
-  const doc: PlanDoc | undefined = diff ? (after ? diff.after : diff.before) : P.plans?.[path]
+  const diff = ownPlanDiff(P, D, path)
+  const doc: PlanDoc | undefined = diff ? (after ? diff.after : diff.before) : ownPlan(P, path)
   const W = (t: string) => bits(P, t, [], g.M)
   if (!doc && !diff) {
     return {
@@ -857,35 +882,108 @@ function planPanel(s: Shown, path: string): Panel {
     }
   }
   const owners = g.ids.filter((id) => !g.M[id]!.gone && g.M[id]!.plans.includes(path))
-  const fakeMech = (d: PlanDoc): Mech => ({
-    name: d.title,
-    area: "",
-    state: "planned",
-    needs: [],
-    text: d.text,
-    points: d.points,
-    design: [],
-    sections: d.sections,
-    plans: [],
-    code: [],
-    switches: [],
-  })
+  const toItem = (b: PlanBlock, is?: "del" | "ins"): PlanItem => {
+    if (b.k === "p") return { k: "p", bits: is ? asBits(P, [{ [is]: b.text } as Piece], g.M) : W(b.text), ...(is ? { is } : {}) }
+    if (b.k === "li")
+      return {
+        k: "li",
+        bits: is ? asBits(P, [{ [is]: b.text } as Piece], g.M) : W(b.text),
+        depth: b.depth,
+        ...(b.num !== undefined ? { num: b.num } : {}),
+        ...(b.checked !== undefined ? { checked: b.checked } : {}),
+        ...(is ? { is } : {}),
+      }
+    return {
+      k: "pre",
+      pieces: [is ? ({ [is]: b.text } as Piece) : { x: b.text }],
+      ...(b.lang !== undefined ? { lang: b.lang } : {}),
+      ...(b.table ? { table: true } : {}),
+      ...(is ? { is } : {}),
+    }
+  }
+  const diffBlocks = (a: PlanBlock[], b: PlanBlock[]): { items: PlanItem[]; edited: boolean } => {
+    const keyOf = (blk: PlanBlock) => `${blk.k}\u0000${blk.text}`
+    const aKeys = a.map(keyOf)
+    const bKeys = b.map(keyOf)
+    const aPool = [...a]
+    const bPool = [...b]
+    const take = (pool: PlanBlock[], key: string) => {
+      const i = pool.findIndex((x) => keyOf(x) === key)
+      return i >= 0 ? pool.splice(i, 1)[0]! : undefined
+    }
+    let edited = false
+    const items: PlanItem[] = []
+    for (const [oldK, nowK] of paired(aKeys, bKeys)) {
+      const oldB = oldK !== null ? take(aPool, oldK) : undefined
+      const nowB = nowK !== null ? take(bPool, nowK) : undefined
+      if (oldB && nowB && oldB.k === nowB.k) {
+        if (oldB.k === "pre" && nowB.k === "pre") {
+          const pieces = reworded(oldB.text, nowB.text)
+          if (oldB.text !== nowB.text) edited = true
+          items.push({
+            k: "pre",
+            pieces,
+            ...(nowB.lang !== undefined ? { lang: nowB.lang } : {}),
+            ...(nowB.table ? { table: true } : {}),
+          })
+        } else if (oldB.k === "li" && nowB.k === "li") {
+          const pieces = reworded(oldB.text, nowB.text)
+          const metaChanged = oldB.text !== nowB.text || oldB.checked !== nowB.checked || oldB.num !== nowB.num || oldB.depth !== nowB.depth
+          if (metaChanged) edited = true
+          items.push({
+            k: "li",
+            bits: asBits(P, pieces, g.M),
+            depth: nowB.depth,
+            ...(nowB.num !== undefined ? { num: nowB.num } : {}),
+            ...(nowB.checked !== undefined ? { checked: nowB.checked } : {}),
+          })
+        } else {
+          const pieces = reworded(oldB.text, nowB.text)
+          if (oldB.text !== nowB.text) edited = true
+          items.push({ k: "p", bits: asBits(P, pieces, g.M) })
+        }
+      } else {
+        edited = true
+        if (oldB) items.push(toItem(oldB, "del"))
+        if (nowB) items.push(toItem(nowB, "ins"))
+      }
+    }
+    return { items, edited }
+  }
   const hasEditDiff = !!(diff?.before && diff?.after && after)
   const showDiff = hasEditDiff && !clean
-  const r = showDiff ? rewrite(fakeMech(diff!.before!), fakeMech(diff!.after!)) : undefined
+  const diffGroups = (): Group[] => {
+    const a = diff!.before!
+    const b = diff!.after!
+    const out: Group[] = []
+    const intro = diffBlocks(a.blocks, b.blocks)
+    if (intro.items.length > 0) out.push({ blocks: intro.items, ...(intro.edited ? { look: "edited" as const } : {}) })
+    const aSecs = new Map(a.sections.map((sec) => [sec.title, sec]))
+    const bSecs = new Map(b.sections.map((sec) => [sec.title, sec]))
+    for (const [oldT, nowT] of paired(
+      a.sections.map((sec) => sec.title),
+      b.sections.map((sec) => sec.title),
+    )) {
+      if (oldT !== null && nowT !== null) {
+        const d = diffBlocks(aSecs.get(oldT)?.blocks ?? [], bSecs.get(nowT)?.blocks ?? [])
+        out.push({ title: nowT, blocks: d.items, ...(d.edited || oldT !== nowT ? { look: "edited" as const } : {}) })
+      } else if (oldT !== null) {
+        const sec = aSecs.get(oldT)!
+        out.push({ title: oldT, is: "del", look: "edited", blocks: sec.blocks.map((blk) => toItem(blk, "del")) })
+      } else if (nowT !== null) {
+        const sec = bSecs.get(nowT)!
+        out.push({ title: nowT, is: "ins", look: "edited", blocks: sec.blocks.map((blk) => toItem(blk, "ins")) })
+      }
+    }
+    return out
+  }
   const bodyGroups: Group[] = !doc
     ? [{ text: [x(after ? "This plan was removed in this change." : "This plan did not exist yet before this change.")] }]
-    : r?.edited
-      ? r.parts.map((p) => ({
-          ...(p.title !== undefined ? { title: p.title } : {}),
-          text: p.text.map((t) => asBits(P, t, g.M)),
-          points: p.points.map((t) => asBits(P, t, g.M)),
-          ...(p.edited ? { look: "edited" as const } : {}),
-          ...(p.is ? { is: p.is } : {}),
-        }))
+    : showDiff
+      ? diffGroups()
       : [
-          ...(doc.text.length + doc.points.length > 0 ? [{ text: doc.text.map(W), points: doc.points.map(W) }] : []),
-          ...doc.sections.map((sec): Group => ({ title: sec.title, text: sec.text.map(W), points: sec.points.map(W) })),
+          ...(doc.blocks.length > 0 ? [{ blocks: doc.blocks.map((b) => toItem(b)) }] : []),
+          ...doc.sections.map((sec): Group => ({ title: sec.title, blocks: sec.blocks.map((b) => toItem(b)) })),
         ]
   return {
     title: doc?.title ?? diff?.before?.title ?? planName(path),

@@ -73,7 +73,7 @@ function overlay(side: Record<string, Mech>, now: Record<string, Mech>): Record<
  * @param changed every file that differs, tests and documents included
  * @param whole whether to mark what relies on a change however much of the game that is: yes for one proposed change
  */
-export function compare(config: Config, now: Record<string, Mech>, from: Side, to: Side, changed: Changed[], whole: boolean): Compared {
+export function compare(config: Config, now: Record<string, Mech>, from: Side, to: Side, changed: Changed[], whole: boolean): Compared<Mech, PlanDoc> {
   const isGame = config.game_code === undefined ? () => false : (f: string) => new RegExp(config.game_code!).test(f)
   const game = changed.filter((c) => isGame(c.path))
   const lines = game.reduce((n, c) => n + c.lines, 0)
