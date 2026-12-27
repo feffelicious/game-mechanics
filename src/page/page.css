@@ -34,8 +34,8 @@ a{color:#2A35D4}a:hover{color:#141C18}
 .gap::after{content:"";position:absolute;right:0;top:0;border:5.5px solid;border-color:#141C18 #141C18 transparent transparent}.n.gap{padding-right:9px}
 .s-off{background:repeating-linear-gradient(135deg,var(--c) 0 6px,color-mix(in srgb,var(--c),#fff 58%) 6px 12px)}
 .s-building{background:linear-gradient(90deg,var(--c) 50%,#fff 50%)}
-.s-planned{background:linear-gradient(90deg,var(--c) 5px,#fff 5px);background-origin:border-box;border:1.5px dashed #4F5A53;padding:.5px 5.5px .5px 9px;box-shadow:none}
-.n:is(.s-idea,.s-cut,.none){background:none;box-shadow:none}.n.s-idea{background:linear-gradient(90deg,var(--c) 5px,transparent 5px);padding-left:10.5px}.n.s-idea .nm{position:relative;text-indent:14px}.n.s-idea .nm::before{content:"";position:absolute;left:0;top:.18em;width:9px;height:9px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%}
+.s-planned{background:linear-gradient(90deg,var(--c) 5px,#fff 5px);background-origin:border-box;border:1.5px dashed #4F5A53;padding:.5px 3.5px .5px 7.5px;box-shadow:none}
+.n:is(.s-idea,.s-cut,.none){background:none;box-shadow:none}.n.s-idea{background:linear-gradient(90deg,var(--c) 5px,transparent 5px);padding-right:5px;padding-left:9px}.n.s-idea .nm{position:relative;text-indent:14px}.n.s-idea .nm::before{content:"";position:absolute;left:0;top:.18em;width:9px;height:9px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%}
 .n.s-cut{color:#4F5A53!important}.n.s-cut .nm{text-decoration:line-through;font-size:var(--small);font-stretch:77%}.n.none{color:#56615A!important;font-weight:450!important;border:1px solid #BAC4BB}:is(.card,.k-sel).none{--c:#fff}
 .mute{--c:#E3E8E4;color:#4F5A53!important;box-shadow:none}.n.mute:is(.s-planned,.s-idea){background:none;border-color:#96A199}.n.k-two.mute{background:#fff}.mute.gap::after{border-color:#96A199 #96A199 transparent transparent}
 .n.may{box-shadow:inset 0 0 0 1.5px #6470E0;color:#141C18!important}.n.may:is(.up,.ring){box-shadow:0 0 0 2px #141C18}
@@ -49,7 +49,7 @@ a{color:#2A35D4}a:hover{color:#141C18}
 .num{position:absolute;left:calc(11px - 1.58em);top:calc(10px - 1.58em);min-width:1.58em;height:1.58em;box-sizing:border-box;padding:0 .33em;border-radius:1em;background:#141C18;color:#fff;line-height:1.58em;font-weight:700;text-align:center}
 
 /* Around a note that is picked up */
-.n:is(.thin,.k-two,.k-fan){flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;padding:0 7px}:is(.thin,.k-two,.k-fan) .nm{flex:1 1 0;min-width:0}:is(.thin,.k-two,.k-fan) .st{position:static;flex:none;flex-wrap:nowrap}.thin{font-stretch:79%}.n:is(.thin,.k-fan).gap{padding-right:12px}.n:is(.thin,.k-fan):is(.s-planned,.s-idea){padding-left:11px}
+.n:is(.thin,.k-two,.k-fan){flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;padding:0 7px}:is(.thin,.k-two,.k-fan) .nm{flex:1 1 0;min-width:0}:is(.thin,.k-two,.k-fan) .st{position:static;flex:none;flex-wrap:nowrap}.thin{font-stretch:79%}.n:is(.thin,.k-fan).gap{padding-right:12px}.n:is(.thin,.k-fan):is(.s-planned,.s-idea){padding-right:4px;padding-left:10px}
 :is(.k-two,.k-fan) .nm{display:block;white-space:nowrap;text-overflow:ellipsis}.wrap .nm{white-space:normal;line-height:1.1}
 .listed .k-wall{font-stretch:76%}.listed .st{font-stretch:76%;gap:2px}.listed :is(.pc,.tg){padding:0 4px}
 /* One step further out the paper fades, and the words don't. */
