@@ -1,5 +1,6 @@
 /** The game as the wall shows it: every mechanic of a version, and what is tied to what. Pure, no page. */
 import type { Compared, Mech, Overview } from "../overview/types.ts"
+import { LITS } from "./words.ts"
 
 /**
  * A mechanic on the wall. `gone`: not in the version shown, but its place is kept so that nothing moves. It then needs
@@ -9,7 +10,7 @@ export type Tile = Mech & { gone?: "out" | "yet" }
 
 export type Layout = {
   M: Record<string, Tile>
-  /** Every mechanic, area by area. */
+  /** Every mechanic, area by area, and in each what players have first and what was cut last. */
   ids: string[]
   /** What relies on each mechanic. */
   rev: Record<string, string[]>
@@ -46,7 +47,10 @@ export function layOut(P: Overview, D?: Compared, after = true): Layout {
   const home = (id: string) => to[id] ?? M[id]!
   const known = [...new Set([...areasOf(P), ...all.map((id) => home(id).area)])]
   const areas = known.filter((a) => all.some((id) => home(id).area === a))
-  const ids = areas.flatMap((a) => all.filter((id) => home(id).area === a))
+  // By the state it has in the game now, so that a note stays where it is when a change that turns it live is opened.
+  const states = Object.keys(LITS)
+  const rank = (id: string) => states.indexOf((P.mechanics[id] ?? home(id)).state)
+  const ids = areas.flatMap((a) => all.filter((id) => home(id).area === a).sort((x, y) => rank(x) - rank(y)))
   const inOrder = (some: Iterable<string>) => {
     const has = new Set(some)
     return ids.filter((id) => has.has(id))

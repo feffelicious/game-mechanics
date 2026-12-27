@@ -106,6 +106,24 @@ describe("the wall", () => {
     }
   })
 
+  it("puts what players have first in its area, and what was cut last", () => {
+    const { g } = on(P, LAPTOP)
+    const order = ["live", "off", "building", "planned", "idea", "cut"]
+    for (const area of g.areas) {
+      const states = g.ids.filter((id) => g.placed[id]!.area === area).map((id) => order.indexOf(g.M[id]!.state))
+      expect(states).toEqual([...states].sort())
+    }
+    // Among those in the same state, the files' order stays.
+    expect(g.ids).toEqual(["jump", "run", "climb", "spikes", "stomp", "platforms", "ghost", "ice", "lives"])
+  })
+
+  it("leaves a note where it is when a change turns it live", () => {
+    const D = comparedOf(P, { change: 14 })!
+    const [now, then] = [layOut(P), layOut(P, D)]
+    expect([now.M["climb"]!.state, then.M["climb"]!.state]).toEqual(["off", "live"])
+    expect(then.ids.filter((id) => P.mechanics[id])).toEqual(now.ids)
+  })
+
   it("fits 55 mechanics in a laptop's window, also beside a list", () => {
     for (const listed of [false, true]) expect(on(large(55), { ...LAPTOP, listed }).wall.H).toBeLessThanOrEqual(780 - 58 - 46)
   })

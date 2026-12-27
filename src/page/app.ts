@@ -269,6 +269,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     field?.focus()
     field?.setSelectionRange(field.value.length, field.value.length)
   }
+  /** Scroll so that something is as high in its window as it was. */
+  function hold(el: HTMLElement, top: number) {
+    const by = el.getBoundingClientRect().top - top
+    const scroller = el.closest(".panel, .card")
+    if (phone()) scrollBy(0, by)
+    else if (scroller && by !== 0) scroller.scrollTop += by
+  }
   /**
    * Draw what a press did, where it was pressed: what comes above it doesn't push it away, and when the button is gone the
    * focus goes to what it was about.
@@ -280,12 +287,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const marks = [pressed, ...about].filter((el) => !!el).map((el) => [el, el.getBoundingClientRect().top] as const)
     draw()
     const mark = marks.find(([el]) => el.isConnected)
-    if (mark) {
-      const by = mark[0].getBoundingClientRect().top - mark[1]
-      const scroller = mark[0].closest(".panel, .card")
-      if (phone()) scrollBy(0, by)
-      else if (scroller && by !== 0) scroller.scrollTop += by
-    }
+    if (mark) hold(...mark)
     const at = document.activeElement as HTMLElement | null
     if (at && at !== document.body && at.isConnected) return
     // Safari gives a button that is clicked no focus. It is still the place to go on from.
@@ -293,9 +295,17 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const near = about.find((el) => el.isConnected)?.querySelector<HTMLElement>("button, textarea, h3[tabindex]")
     ;(near ?? one(".card .say textarea") ?? one("#head"))?.focus({ preventScroll: true })
   }
-  /** The list became the next step: from its top. */
+  /** The list became the next step: from its top, or where that step is when it stands under what was read. */
   function anew() {
+    const top = one("[data-next]")?.getBoundingClientRect().top
     draw()
+    const next = one("[data-next]")
+    if (next && top !== undefined) {
+      hold(next, top)
+      const at = next.querySelector<HTMLElement>("h3[tabindex]") ?? next.querySelector<HTMLElement>("button")
+      at?.focus({ preventScroll: true })
+      return next.scrollIntoView({ block: "nearest" })
+    }
     if (phone()) scrollTo(0, 0)
     for (const el of app.querySelectorAll(".panel")) el.scrollTop = 0
     one("#head")?.focus({ preventScroll: phone() })
@@ -335,7 +345,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     draw()
     const text = one(".task")
     if (!text) return
-    text.focus()
+    // What is said over the text, that the browser refused, is to be seen too.
+    const next = one("[data-next]")
+    text.focus({ preventScroll: !!next })
+    next?.scrollIntoView({ block: "start" })
     getSelection()?.selectAllChildren(text)
   }
   function copy(what: Parcel) {
@@ -1338,9 +1351,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       {
         key: g.id ?? (g.field ? `of ${g.field.key}` : undefined),
         "data-g": g.id,
+        "data-next": g.next ? "" : undefined,
         class: ["g", g.look && `g-${g.look}`, g.fold && "g-fold"].filter(Boolean).join(" "),
       },
-      !!g.title && !g.fold && h("h3", { tabindex: g.id !== undefined && !g.go ? "-1" : undefined }, heading),
+      !!g.title && !g.fold && h("h3", { tabindex: (g.id !== undefined || g.next) && !g.go ? "-1" : undefined }, heading),
       !!g.fold &&
         h(
           "h3",

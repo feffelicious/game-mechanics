@@ -39,8 +39,8 @@ shows of the game comes from the files, the code, git and GitHub, so there is no
 hand. The only thing you can add is [comments](#comments), and they change nothing in the project. It is a file inside `.git`, so it is never checked in. Run the command again for a new one.
 
 - **Each mechanic is a note, and each area has its colour.** A note's look says its state, as the key under the wall shows.
-  A black corner means known gaps. Drag to move the wall, and use the wheel or the buttons to zoom. Point at a note to
-  read a little about it.
+  In each area, what players have comes first and what was cut comes last. A black corner means known gaps. Drag to move
+  the wall, and use the wheel or the buttons to zoom. Point at a note to read a little about it.
 - **Click a note to pick it up.** Its card is then in the middle, what it needs on its left and what relies on it on its
   right. The rest wait in piles along the bottom. Escape, or **Whole wall**, puts it back.
 - **What's next** lists the roadmap beside the wall, and numbers the notes by it.
@@ -72,8 +72,8 @@ Say what you want in your own words, and an agent works out what that changes.
 3. **Read the draft.** The agent opens a pull request that edits the files and answers every comment. Make the map again,
    and the draft is under **Comments**. Each changed note has your words, the new text word by word, and the answer.
 4. **Agree, or say more.** An answer to a question, a new comment and "Leave this out" are copied to the agent like the
-   first ones, and it changes the same draft. "Agree to this draft" is a text to copy too. The map shows a draft as agreed
-   once the agent has written the day in the pull request.
+   first ones, and it changes the same draft. "Agree to this draft", under the answers, is a text to copy too. The map
+   shows a draft as agreed once the agent has written the day in the pull request.
 
 After that, a new idea can go in at once. A note about something live says what players have today, so its new text waits
 for the code that makes it true.

@@ -307,12 +307,9 @@ describe("the lists and the card", () => {
     const list = show({ k: "cmp" }, { change: 21 }, { remarks: all })
     expect(list[0]).toBe("A draft for your 3 comments")
     expect(list[1]).toContain("#21, a draft, opened 10 February 2026. It edits 2 notes and adds one. Nothing in the game has changed.")
-    expect(list.slice(2, 5)).toEqual([
-      "[[Agree to this draft]]",
-      ". One question is open. Without an answer the agent decides. To change something, comment on its note.",
-      "# What the agent gets",
-    ])
+    expect(list[1]).toContain("Under the last one you can agree, or say more.")
     const from = list.indexOf("# Run and skid")
+    expect(from).toBe(2)
     expect(list.slice(from, from + 12)).toEqual([
       "# Run and skid",
       `“${SKID}”`,
@@ -327,7 +324,15 @@ describe("the lists and the card", () => {
       "[Leave this out]",
       "# A new idea",
     ])
-    expect(list.indexOf("# Worked out: might be affected")).toBeGreaterThan(list.indexOf("# Wall climb"))
+    // Nobody is asked to agree before all the answers and questions.
+    const agree = list.indexOf("[[Agree to this draft]]")
+    expect(agree).toBeGreaterThan(Math.max(list.indexOf("# Wall climb"), list.indexOf("# The draft as a whole")))
+    expect(list.slice(agree, agree + 3)).toEqual([
+      "[[Agree to this draft]]",
+      ". One question is open. Without an answer the agent decides. To change something, comment on its note.",
+      "# What the agent gets",
+    ])
+    expect(list.indexOf("# Worked out: might be affected")).toBeGreaterThan(agree)
     expect(list).toContain("# Can’t be known from here")
     expect(list).not.toContain("# Stated by the author")
   })
@@ -396,7 +401,7 @@ describe("the lists and the card", () => {
     const agreed = show({ k: "cmp" }, { change: 22 })
     expect(agreed[0]).toBe("Agreed 12 February: the draft for 1 comment")
     expect(agreed).toContain("# Goes in when it is built")
-    expect(agreed.join()).not.toMatch(/Agree to|Leave this out/)
+    expect(agreed.join()).not.toMatch(/Agree to|Leave this out|you can agree/)
   })
 
   it("leave a change without the section as it was", () => {
@@ -672,9 +677,10 @@ describe("the page with comments", () => {
     await settle()
     expect(clipboard[1]).toContain("Agreed: 2026-02-11")
     expect(title()).toBe("A draft for 3 comments")
-    expect($(".panel").textContent).toContain("Your agreement is copied")
+    // What came of it is said where it was pressed, under the answers, and the focus is there.
+    expect(document.activeElement!.textContent).toBe("Your agreement is copied")
     button("I don’t agree").click()
-    expect(button("Agree to")).toBeDefined()
+    expect(document.activeElement).toBe(button("Agree to"))
   })
 
   it("closes the field when one of the answers is chosen, and keeps the words", () => {
