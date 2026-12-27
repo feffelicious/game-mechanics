@@ -5,6 +5,7 @@ import type { State } from "../types.ts"
 /** What a click leads to. */
 export type Go =
   | { mech: string }
+  | { plan: string }
   | { change: number }
   | { step: string }
   | { all: true }
@@ -127,7 +128,11 @@ export function bits(P: Overview, text: string, stems: string[] = [], there: obj
     else if (m[2]!.startsWith("#"))
       out.push(Object.hasOwn(there, m[2]!.slice(1)) ? { k: m[1]!, go: { mech: m[2]!.slice(1) } } : { x: m[1]! })
     else if (!isSafe(m[2]!)) put(m[1]!)
-    else out.push({ k: m[1]!, href: outside(P, m[2]!) })
+    else {
+      const target = m[2]!.split("#")[0]!
+      if (P.plans && Object.hasOwn(P.plans, target)) out.push({ k: m[1]!, go: { plan: target } })
+      else out.push({ k: m[1]!, href: outside(P, m[2]!) })
+    }
     at = m.index + m[0].length
   }
   if (at < text.length) put(text.slice(at))

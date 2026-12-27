@@ -2,7 +2,7 @@
 import { holds } from "../files.ts"
 import type { Config, Problem } from "../types.ts"
 import { valuesBetween, type Values } from "../values.ts"
-import type { Compared, Loose, Mech, Size, Stated } from "./types.ts"
+import type { Compared, Loose, Mech, PlanDiff, PlanDoc, Size, Stated } from "./types.ts"
 
 /** From this many per cent of a change's lines, a mechanic is a large part of it. */
 export const MUCH = 10
@@ -14,6 +14,8 @@ export type Side = {
   /** Whether it has mechanic files. If not, `mechanics` are today's, as far as the code shows they were there. */
   told: boolean
   mechanics: Record<string, Mech>
+  /** Parsed plan documents on this side, by repo-relative path. */
+  plans?: Record<string, PlanDoc>
   values: Values
   problems: Problem[]
   has: (path: string) => boolean
@@ -71,7 +73,7 @@ function overlay(side: Record<string, Mech>, now: Record<string, Mech>): Record<
  * @param changed every file that differs, tests and documents included
  * @param whole whether to mark what relies on a change however much of the game that is: yes for one proposed change
  */
-export function compare(config: Config, now: Record<string, Mech>, from: Side, to: Side, changed: Changed[], whole: boolean): Compared {
+export function compare(config: Config, now: Record<string, Mech>, from: Side, to: Side, changed: Changed[], whole: boolean): Compared<Mech, PlanDoc> {
   const isGame = config.game_code === undefined ? () => false : (f: string) => new RegExp(config.game_code!).test(f)
   const game = changed.filter((c) => isGame(c.path))
   const lines = game.reduce((n, c) => n + c.lines, 0)
@@ -127,6 +129,17 @@ export function compare(config: Config, now: Record<string, Mech>, from: Side, t
   // Its state or its words are what a person would read again, so an edit to either counts as looked after.
   const said = new Set(stated.map((s) => s.id))
   const planFiles = new Set(changed.map((c) => c.path))
+  const planDiffs: Record<string, PlanDiff> = {}
+  const fromPlans = from.plans ?? {}
+  const toPlans = to.plans ?? {}
+  for (const path of new Set([...Object.keys(fromPlans), ...Object.keys(toPlans)])) {
+    if (!same(fromPlans[path], toPlans[path])) {
+      planDiffs[path] = {
+        ...(fromPlans[path] ? { before: fromPlans[path] } : {}),
+        ...(toPlans[path] ? { after: toPlans[path] } : {}),
+      }
+    }
+  }
   return {
     before: overlay(from.mechanics, now),
     after: overlay(to.mechanics, now),
@@ -140,6 +153,7 @@ export function compare(config: Config, now: Record<string, Mech>, from: Side, t
     appeared,
     flipped,
     plans: Object.keys(to.mechanics).filter((id) => !said.has(id) && to.mechanics[id]!.plans.some((p) => planFiles.has(p))),
+    ...(Object.keys(planDiffs).length > 0 ? { planDiffs } : {}),
     mark,
     most,
     still: told ? Object.keys(size).filter((id) => from.mechanics[id] && to.mechanics[id] && !said.has(id)) : [],

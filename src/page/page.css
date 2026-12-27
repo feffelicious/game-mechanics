@@ -104,6 +104,10 @@ del,ins{border-radius:2px;padding:0 1px;text-decoration-thickness:1.5px;box-deco
 .app .main{display:block;width:100%;min-height:44px;padding:6px 14px;border:0;border-radius:3px;background:#2A35D4;color:#fff;font-weight:650;text-align:center}.main:hover{background:#1E279E}
 .app .hb{padding:0;border:0;background:none;font-weight:750;text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:3px;text-decoration-color:#A9B3AB;overflow-wrap:anywhere}.hb:hover{text-decoration-color:currentColor}.card .hb{text-decoration-color:currentColor}
 .task{margin:4px 0 0;padding:12px 14px;border:1px solid #C9D1CA;border-radius:3px;background:#F6F8F6;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.plan-pre{margin:6px 0 10px;padding:10px 12px;border:1px solid #C9D1CA;border-radius:3px;background:#F6F8F6;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow-x:auto}
+.plan-pre.pl-del{background:#FBDCD3;color:#7A2606}.plan-pre.pl-ins{background:#E8F8EC}
+.pl-li{display:flex;gap:7px;align-items:baseline;margin:4px 0;line-height:1.45}.pl-mk{flex:none;min-width:16px;font-weight:650;color:#4F5A53}.pl-tx{flex:1;min-width:0;overflow-wrap:anywhere}
+.pl-del{text-decoration:line-through;color:#7A2606}.pl-ins{background:#E8F8EC;border-radius:2px}
 .say{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}.say textarea{flex:1 1 0;min-width:0;box-sizing:border-box;min-height:40px;max-height:150px;padding:7px 10px;border:1.5px solid #141C18;border-radius:3px;background:#fff;color:#141C18;font:inherit;line-height:1.4;resize:none;field-sizing:content}.say textarea::placeholder{color:#5C6760;opacity:1}
 .app .add{flex:none;min-height:40px;padding:0 14px;border:0;border-radius:3px;background:#141C18;color:#fff;font-weight:650}.add:hover{background:#37413B}
 .card>div>.say{padding:12px 18px 14px;border-top:1.5px solid rgba(20,28,24,.22);background:var(--c)}.card>div:last-child{position:sticky;bottom:-1px}

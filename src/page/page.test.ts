@@ -147,7 +147,7 @@ describe("the wall", () => {
 
   it("keeps the notes around a card in place when what it needs changes", () => {
     const stomp: Mech = { ...P.mechanics["stomp"]!, needs: ["run"] }
-    const D: Compared = { ...comparedOf(P, { change: 14 })!, before: {}, after: { stomp } }
+    const D: Compared<Mech | number> = { ...comparedOf(P, { change: 14 })!, before: {}, after: { stomp } }
     const [before, after] = [false, true].map((side) => layOut(P, D, side)) as [Layout, Layout]
     const held = heldOf(before, "stomp", LAPTOP, 300)
     expect(held).toEqual(heldOf(after, "stomp", LAPTOP, 300))
@@ -1052,5 +1052,114 @@ describe("the page", () => {
     button("Read more, and where its code is").click()
     expect(button("Open changes that touch it").getAttribute("aria-expanded")).toBe("true")
     expect(button("Read more, and where its code is").getAttribute("aria-expanded")).toBe("true")
+  })
+
+  it("opens bundled plans inline and toggles word-by-word plan diffs", () => {
+    expect(hashOf(opening(P, "#plan=docs%2Fplans%2F1-climb.md"))).toBe("#plan=docs%2Fplans%2F1-climb.md")
+    location.hash = "#mechanic=climb"
+    open()
+    button("Read more, and where its code is").click()
+    button("Plan 1: climb").click()
+    expect(title()).toBe("Climb")
+    expect($(".panel").textContent).toContain("Mechanics using this plan")
+    expect($(".panel").textContent).toContain("Wall climb")
+
+    // In PR #18, the plan diff opens word by word and toggles cleanly back and forth.
+    location.hash = "#change=18"
+    open()
+    expect($(".panel").textContent).toContain("Plans changed")
+    button("Climb").click()
+    expect(title()).toBe("Climb")
+    expect($(".panel").textContent).toContain("Showing changes word by word")
+    button("Show only the new text").click()
+    expect($(".panel").textContent).not.toContain("Showing changes word by word")
+    expect(button("Show what changed in the plan")).toBeDefined()
+    button("Show what changed in the plan").click()
+    expect($(".panel").textContent).toContain("Showing changes word by word")
+
+    // Prototype properties like #plan=constructor must not open a blank plan panel.
+    expect(opening(P, "#plan=constructor").view).toEqual({ k: "wall" })
+  })
+
+  it("renders preformatted table/code diffs and ordered/nested/checkbox lists in plans", () => {
+    const beforePlan = {
+      path: "docs/plans/1-climb.md",
+      title: "Climb",
+      blocks: [
+        { k: "li" as const, text: "First step", depth: 0, num: "1." },
+        { k: "li" as const, text: "Sub-step", depth: 1 },
+        { k: "li" as const, text: "Verify grip", depth: 0, checked: false },
+      ],
+      sections: [
+        {
+          title: "Numbers",
+          blocks: [
+            { k: "pre" as const, table: true as const, text: "| Stat | Value |\n|---|---|\n| Grip | 3 |" },
+            { k: "pre" as const, lang: "gd", text: "const MODE = 'old'" },
+          ],
+        },
+      ],
+    }
+    const afterPlan = {
+      ...beforePlan,
+      blocks: [
+        beforePlan.blocks[0]!,
+        beforePlan.blocks[1]!,
+        { k: "li" as const, text: "Verify grip", depth: 0, checked: true },
+      ],
+      sections: [
+        {
+          title: "Numbers",
+          blocks: [
+            { k: "pre" as const, table: true as const, text: "| Stat | Value |\n|---|---|\n| Grip | 9 |" },
+            { k: "pre" as const, lang: "gd", text: "const MODE = 'new'" },
+          ],
+        },
+        { title: "Phase", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run new phase one test." }] },
+        { title: "Phase two", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run phase two test." }] },
+      ],
+    }
+    const beforeWithDupes = {
+      ...beforePlan,
+      sections: [
+        ...beforePlan.sections,
+        { title: "Phase", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run old phase one test." }] },
+        { title: "Phase two", blocks: [] },
+        { title: "Tests", blocks: [{ k: "p" as const, text: "Run phase two test." }] },
+      ],
+    }
+    const withPlan: Overview = {
+      ...P,
+      plans: { ...P.plans, "docs/plans/1-climb.md": afterPlan },
+      changes: P.changes.map((c) =>
+        c.number === 18
+          ? { ...c, compared: { ...c.compared, planDiffs: { "docs/plans/1-climb.md": { before: beforeWithDupes, after: afterPlan } } } }
+          : c,
+      ),
+    }
+    location.hash = "#change=18&plan=docs%2Fplans%2F1-climb.md"
+    open(withPlan)
+    const pres = [...document.querySelectorAll(".plan-pre")]
+    expect(pres).toHaveLength(2)
+    expect(pres[0]!.querySelector("del")!.textContent).toContain("3")
+    expect(pres[0]!.querySelector("ins")!.textContent).toContain("9")
+    expect(pres[1]!.querySelector("del")!.textContent).toContain("old")
+    expect(pres[1]!.querySelector("ins")!.textContent).toContain("new")
+    const items = [...document.querySelectorAll(".pl-li")]
+    expect(items[0]!.querySelector(".pl-mk")!.textContent).toBe("1.")
+    expect(items[1]!.getAttribute("style")).toContain("margin-left:18px")
+    expect(items[2]!.querySelector(".pl-mk del")!.textContent).toBe("☐")
+    expect(items[2]!.querySelector(".pl-mk ins")!.textContent).toBe("☑")
+
+    // Duplicate "Tests" sections are paired by position, not collapsed by title Map.
+    const testGroups = [...document.querySelectorAll(".panel .g")].filter((el) => el.querySelector("h3")?.textContent === "Tests")
+    expect(testGroups).toHaveLength(2)
+    expect(testGroups[0]!.querySelector("del")!.textContent).toContain("old")
+    expect(testGroups[0]!.querySelector("ins")!.textContent).toContain("new")
+    expect(testGroups[1]!.textContent).toContain("Run phase two test.")
+    expect(testGroups[1]!.querySelector("del")).toBeNull()
   })
 })
