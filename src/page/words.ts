@@ -8,6 +8,7 @@ export type Go =
   | { plan: string }
   | { change: number }
   | { step: string }
+  | { local: true }
   | { all: true }
   | { clean: boolean }
   | { clearLit: true }

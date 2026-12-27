@@ -833,3 +833,157 @@ describe("the page with comments", () => {
     expect(copied.remarks[0].id).toBe("b1")
   })
 })
+
+describe("live local server mode in the page", () => {
+  const $ = (s: string) => document.querySelector<HTMLElement>(s)!
+  const shown = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter((e) => !e.closest(".hid"))
+  const button = (words: string) => shown("button").find((b) => b.textContent!.includes(words))
+  const note = (id: string) => document.querySelector<HTMLElement>(`.n[data-id="${id}"]`)!
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+  const openLive = (data: Overview, boot: { source: "main" | "local"; branch: string; folder: string }, hash = "") => {
+    history.replaceState(null, "", hash || "/")
+    document.body.innerHTML =
+      `<div id="app"></div>` +
+      `<script type="application/json" id="data"></script>` +
+      `<script type="application/json" id="live"></script>`
+    $("#data").textContent = JSON.stringify(data)
+    $("#live").textContent = JSON.stringify(boot)
+    start(() => memory())
+  }
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: new Date("2026-02-11T12:00:00") })
+    vi.stubGlobal("scrollTo", () => {})
+    Object.assign(window, { innerWidth: 1440, innerHeight: 780 })
+    Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true })
+    Object.defineProperty(HTMLElement.prototype, "offsetParent", { get: () => document.body, configurable: true })
+    fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it("reorders multi-mechanic roadmap entries using unique entry count and surfaces API errors visibly", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    // Hopper's roadmap has 4 rows for 3 numbered entries (#3 names both ice and ghost).
+    expect(localP.roadmap.length).toBe(4)
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ file: "docs/mechanics/roadmap.md", overview: localP }),
+    })
+
+    openLive(localP, { source: "local", branch: "main", folder: "docs/mechanics" }, "#view=next")
+    const moveUp = shown("button").find((b) => b.getAttribute("aria-label") === "Move Ice up")
+    expect(moveUp).toBeDefined()
+    moveUp!.click()
+    await settle()
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/edit/roadmap",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ order: [0, 2, 1] }),
+      }),
+    )
+
+    // When the server rejects an edit, the error banner renders directly inside What's next.
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: "Roadmap changed on disk." }),
+    })
+    const moveDown = shown("button").find((b) => (b.getAttribute("aria-label") ?? "").endsWith("down"))
+    expect(moveDown).toBeDefined()
+    moveDown!.click()
+    await settle()
+    expect($(".live-msg[role='alert']").textContent).toContain("Roadmap changed on disk.")
+  })
+
+  it("hides local edit controls while viewing main, and enables them again on local", async () => {
+    const mainP = game.ask({ includeLocal: true, source: "main" })
+    const localP = game.ask({ includeLocal: true, source: "local" })
+
+    openLive(mainP, { source: "main", branch: "feature/x", folder: "docs/mechanics" }, "#view=next")
+    expect(shown("button").filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Move "))).toHaveLength(0)
+    expect(button("Add a new idea file")).toBeUndefined()
+    expect($(".panel").textContent).toContain("Switch to Local")
+
+    // Mechanic card also hides Mark agreed today while viewing main.
+    note("ice").click()
+    expect(button("Mark agreed today")).toBeUndefined()
+
+    // Switching to Local loads local overview and restores safe owner edits.
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => localP })
+    button("Local (feature/x)")!.click()
+    await settle()
+    expect(button("Mark agreed today")).toBeDefined()
+
+    // Mark agreed today posts /api/edit/agreed and displays a confirmation notice on the card.
+    const agreedP: Overview = {
+      ...localP,
+      mechanics: { ...localP.mechanics, ice: { ...localP.mechanics["ice"]!, agreed: DAY_ } },
+    }
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ file: "docs/mechanics/ice.md", overview: agreedP }),
+    })
+    button("Mark agreed today")!.click()
+    await settle()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/edit/agreed",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ id: "ice", date: DAY_ }),
+      }),
+    )
+    expect($(".live-msg").textContent).toContain(`Marked Ice agreed ${DAY_}.`)
+    expect(button("Clear agreed")).toBeDefined()
+  })
+
+  it("creates a new idea file and supports Diff local view", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    openLive(localP, { source: "local", branch: "main", folder: "docs/mechanics" }, "#view=next")
+
+    button("Add a new idea file")!.click()
+    const nameInput = document.querySelector<HTMLInputElement>("input[placeholder*='Wall']")!
+    nameInput.value = "Wind tunnel"
+    nameInput.dispatchEvent(new Event("input"))
+    const descInput = document.querySelector<HTMLTextAreaElement>("textarea[placeholder*='sentences']")!
+    descInput.value = "Updrafts lift the player upward."
+    descInput.dispatchEvent(new Event("input"))
+
+    const dirtyP: Overview = {
+      ...localP,
+      local: { ...localP.local!, dirty: true, changedFiles: 1 },
+    }
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () => ({ id: "wind-tunnel", file: "docs/mechanics/wind-tunnel.md", overview: dirtyP }),
+    })
+    button("Create idea file")!.click()
+    await settle()
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/edit/idea",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ name: "Wind tunnel", area: "moves", description: "Updrafts lift the player upward." }),
+      }),
+    )
+    expect($(".live-msg").textContent).toContain("Created docs/mechanics/wind-tunnel.md.")
+
+    // Diff local button appears when local has changed files and opens #local= comparison view.
+    button("Diff local (1)")!.click()
+    expect(location.hash).toBe("#local=")
+    expect($("#head").textContent).toContain("Local working tree")
+  })
+})
+

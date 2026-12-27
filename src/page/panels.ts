@@ -31,8 +31,8 @@ import {
   type Lit,
 } from "./words.ts"
 
-/** The two versions compared: an open change, everything since the last look, or one thing that went in. */
-export type Pair = { change: number } | { since: true } | { step: string }
+/** The two versions compared: an open change, local working tree, everything since the last look, or one thing that went in. */
+export type Pair = { change: number } | { since: true } | { step: string } | { local: true }
 export type View =
   | { k: "wall" | "next" | "changes" | "talk" | "results" | "cmp" | "check" | "wrong" }
   | { k: "mech"; id: string }
@@ -40,7 +40,7 @@ export type View =
 
 /** What is copied for an agent: some comments, by their ids, or the owner's agreement to a draft. */
 export type Parcel = { ids: string[] } | { agree: number }
-/** What a button about comments does. */
+/** What a button about comments or safe local owner edits does. */
 export type Deed =
   | { do: "copy" | "copied"; what: Parcel }
   | { do: "copyBackup" }
@@ -50,6 +50,9 @@ export type Deed =
   | { do: "say"; to: Target; words: string }
   | { do: "write" | "leave"; key: string }
   | { do: "disagree"; change: number }
+  | { do: "setAgreed"; id: string; date: string | null }
+  | { do: "moveRoadmap"; index: number; delta: -1 | 1 }
+  | { do: "createIdea" }
 /** `on`: one of a few to choose from, and whether it is chosen. */
 export type Act = { words: string; deed: Deed; on?: boolean }
 /** A place to write. `edit`: the comment that is being changed. */
@@ -72,6 +75,8 @@ export type Row = {
   percent?: number
   /** Without one it is only read. */
   go?: Go
+  /** Optional inline row actions (e.g. reorder buttons in live local mode). */
+  acts?: Act[]
 }
 /** Rich plan block ready for rendering (paragraphs, ordered/nested/checkbox list items, preformatted code/tables). */
 export type PlanItem =
@@ -93,7 +98,7 @@ export type Group = {
   /** The heading went, or came. */
   is?: "del" | "ins"
   /** Shown only when its heading is pressed. */
-  fold?: "changes" | "more" | "task" | "again" | "done" | "backup"
+  fold?: "changes" | "more" | "task" | "again" | "done" | "backup" | "idea"
   text?: Bit[][]
   blocks?: PlanItem[]
   points?: Bit[][]
@@ -110,6 +115,19 @@ export type Group = {
 }
 export type Panel = { title: string; meta?: string; swatch?: string; groups: Group[] }
 
+/** Live server state (present only when served by `mechanics serve`). */
+export type LiveState = {
+  source: "main" | "local"
+  branch: string
+  folder: string
+  connected: boolean
+  mcpUrl?: string
+  idea: { name: string; area: string; desc: string }
+  busy?: string
+  notice?: string
+  error?: string
+}
+
 /** What is on the page. */
 export type Shown = {
   P: Overview
@@ -124,6 +142,7 @@ export type Shown = {
   q: string
   lit?: Lit
   talk?: Speech
+  live?: LiveState
   /** A draft's own words, which stand before what any change says. */
   lead?: { title: string; meta: string; groups: Group[]; covered: ReadonlySet<string> }
 }
@@ -146,7 +165,13 @@ export const changeOf = (P: Overview, pair?: Pair): Change | undefined =>
 export const stepOf = (P: Overview, pair?: Pair): Step | undefined =>
   pair && "step" in pair ? P.steps.find((s) => s.id === pair.step) : undefined
 export const comparedOf = (P: Overview, pair?: Pair): Compared<Mech | number> | undefined =>
-  (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
+  pair && "local" in pair
+    ? P.local?.compared
+    : (pair && "since" in pair ? P.since : (changeOf(P, pair) ?? stepOf(P, pair)))?.compared
+export const canEditLocal = (s: Shown): boolean => s.live?.source === "local" && !s.pair
+/** Zero-based row indices where each numbered roadmap entry starts (one entry may span multiple mechanic rows). */
+export const roadmapEntryStarts = (roadmap: Overview["roadmap"]): number[] =>
+  roadmap.flatMap((r, i) => (i === 0 || roadmap[i - 1]!.number !== r.number ? [i] : []))
 
 const ownPlan = (P: Overview, path: string): PlanDoc | undefined =>
   P.plans && Object.hasOwn(P.plans, path) ? P.plans[path] : undefined
@@ -181,22 +206,49 @@ const more = (n: number, words: string) => (n > 0 ? { end: `And ${digits(n)} ${w
 /** Only what has something in it. */
 export const groups = (...all: (Group | false | undefined)[]) => all.filter((g): g is Group => !!g)
 
-function nextPanel({ P, g }: Shown): Panel {
+function nextPanel(s: Shown): Panel {
+  const { P, g, live } = s
   const waitsFor = (id: string) => g.M[id]!.needs.filter((n) => g.M[n] && g.M[n].state !== "live").map((n) => g.M[n]!.name)
+  const editable = canEditLocal(s)
+  const starts = roadmapEntryStarts(P.roadmap)
+  const reorderActs = (rowIndex: number): Act[] | undefined => {
+    if (!editable || starts.length < 2) return undefined
+    const idx = starts.indexOf(rowIndex)
+    if (idx < 0) return undefined
+    const out: Act[] = []
+    if (idx > 0) out.push({ words: "↑", deed: { do: "moveRoadmap", index: idx, delta: -1 } })
+    if (idx < starts.length - 1) out.push({ words: "↓", deed: { do: "moveRoadmap", index: idx, delta: 1 } })
+    return out
+  }
   const rows = P.roadmap.map((r, i): Row => {
-    const num = P.roadmap[i - 1]?.number === r.number ? " " : String(r.number)
+    const isFirst = i === 0 || P.roadmap[i - 1]!.number !== r.number
+    const num = isFirst ? String(r.number) : " "
+    const acts = isFirst ? reorderActs(i) : undefined
     const m = r.id !== undefined ? g.M[r.id] : undefined
-    if (!m) return { name: r.title ?? r.id ?? "", note: r.note, num }
+    if (!m) return { name: r.title ?? r.id ?? "", note: r.note, num, ...(acts ? { acts } : {}) }
     const waits = waitsFor(r.id!)
     const agreed = m.agreed !== undefined ? `Agreed ${day(m.agreed)}.` : ""
-    return line(P, g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num)
+    return {
+      ...line(P, g, r.id!, [r.note || agreed, waits.length > 0 ? `Waits for ${listed(waits)}.` : ""].filter(Boolean).join(" "), num),
+      ...(acts ? { acts } : {}),
+    }
   })
   return {
     title: "What comes next",
     meta: rows.length > 0 ? "In the order set in the roadmap file" : "Nothing is on the roadmap",
     groups: groups(
-      rows.length > 0 && { rows },
+      rows.length > 0 && {
+        rows,
+        ...(live && !editable ? { end: `Switch to Local (${live.branch}) to reorder the roadmap.` } : {}),
+      },
       ...P.todo.map((t) => ({ title: t.title || "Also", points: t.points.map((p) => bits(P, p)) })),
+      editable && {
+        id: "new-idea-box",
+        title: "+ Add a new idea file",
+        fold: "idea",
+        look: "ruled",
+        text: [bits(P, `Creates a new \`idea\` file directly in \`${P.folder}/\`.`)],
+      },
     ),
   }
 }
@@ -573,6 +625,7 @@ function mechPanel(s: Shown, id: string): Panel {
 
 /** What is compared, as a heading. */
 export function spanOf(P: Overview, pair: Pair): string {
+  if ("local" in pair) return `Local (${P.local?.branch ?? "working tree"})`
   if ("change" in pair) return `With #${pair.change}`
   const step = stepOf(P, pair)
   if (step) return step.number !== undefined ? `In #${step.number}` : `On ${day(step.at)}`
@@ -835,6 +888,18 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
         ...body,
         ...beside(P, c, files),
         page(`pull/${c.number}`),
+      ),
+    }
+  }
+  if (pair && "local" in pair && P.local) {
+    const localBreaks = P.local.problems.map((x) => `\`${x.file}\`: ${x.say}`)
+    return {
+      title: `Local working tree (${P.local.branch})`,
+      meta: `${P.local.dirty ? "Uncommitted changes present. " : ""}${some(P.local.changedFiles, "file differs", "files differ")} from ${P.main.name}.${reachOf}${part}`,
+      groups: groups(
+        localBreaks.length > 0 && { title: "Check problems on disk", look: "bad", text: localBreaks.map(W) },
+        planRows.length > 0 && { title: "Plans changed locally", rows: planRows },
+        ...body,
       ),
     }
   }

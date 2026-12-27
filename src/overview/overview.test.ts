@@ -353,6 +353,35 @@ describe("the page's file", () => {
   it("fetches nothing from anywhere", () => {
     expect(html(P).replace(/<script type="application\/json".*?<\/script>/s, "")).not.toMatch(/(src|href)="?https?:|url\(https?:|@import/)
   })
+  it("embeds live config only when requested", () => {
+    expect(html(P)).not.toContain('id="live"')
+    const liveHtml = html(P, { source: "local", branch: "main", folder: "docs/mechanics" })
+    const boot = /<script type="application\/json" id="live">(.*?)<\/script>/s.exec(liveHtml)![1]!
+    expect(JSON.parse(boot)).toEqual({ source: "local", branch: "main", folder: "docs/mechanics" })
+  })
+})
+
+describe("local working-tree view", () => {
+  it("collects uncommitted local edits and compares them against main", () => {
+    const icePath = join(game.root, "docs/mechanics/ice.md")
+    const before = readFileSync(icePath, "utf8")
+    try {
+      writeFileSync(icePath, before.replace("Floors that slide.", "Floors that slide and shimmer."))
+      const local = game.ask({ includeLocal: true, source: "local" })
+      expect(local.source).toBe("local")
+      expect(local.mechanics["ice"]?.text).toEqual(["Floors that slide and shimmer."])
+      expect(local.local?.dirty).toBe(true)
+      expect(local.local?.compared.stated.find((s) => s.id === "ice")?.how).toBe("words")
+      expect(local.local?.compared.before["ice"]?.text).toEqual(["Floors that slide."])
+      const fromMain = game.ask({ includeLocal: true, source: "main" })
+      expect(fromMain.source).toBe("main")
+      expect(fromMain.mechanics["ice"]?.text).toEqual(["Floors that slide."])
+      expect(fromMain.local?.compared.stated.find((s) => s.id === "ice")?.how).toBe("words")
+      expect(fromMain.local?.compared.after["ice"]?.text).toEqual(["Floors that slide and shimmer."])
+    } finally {
+      writeFileSync(icePath, before)
+    }
+  })
 })
 
 describe("the command", () => {

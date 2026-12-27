@@ -24,11 +24,19 @@ export function script(): string {
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
-export function html(data: Overview): string {
+export type LiveBootstrap = {
+  source: "main" | "local"
+  branch: string
+  folder: string
+  mcpUrl?: string
+}
+
+export function html(data: Overview, live?: LiveBootstrap): string {
   const font = readFileSync(join(PAGE, FONT)).toString("base64")
   const face = `@font-face{font-family:Archivo;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:100 900;font-stretch:62% 125%}`
   // In a script element only `<` can end it early, and JSON may write any character by its number.
   const json = JSON.stringify(data).replace(/</g, "\\u003c")
+  const liveTag = live ? `\n<script type="application/json" id="live">${JSON.stringify(live).replace(/</g, "\\u003c")}</script>` : ""
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -40,7 +48,7 @@ ${readFileSync(join(PAGE, "page.css"), "utf8")}</style>
 </head>
 <body>
 <div id="app"></div>
-<script type="application/json" id="data">${json}</script>
+<script type="application/json" id="data">${json}</script>${liveTag}
 <script>${script().replace(/<\/script/gi, "<\\/script")}
 start()</script>
 </body>

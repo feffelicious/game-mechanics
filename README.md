@@ -18,12 +18,12 @@ You decide what a mechanic should be and what comes next. Agents keep the files.
 
 | When you want to | Do this |
 |---|---|
-| See what the game has | `npm run mechanics:map` |
-| Keep an idea | Tell an agent: "Add this as an idea in the mechanics: …". It takes a few lines and no plan |
-| Choose what is next | Reorder `docs/mechanics/roadmap.md`. The order is yours: agents don't change it unasked |
-| Agree a design | Tell an agent which plan you agree to. It writes the day as `agreed` in the mechanic's file |
+| See what the game has | `npm run mechanics:map` (static snapshot) or `npm run mechanics:serve` (live local server) |
+| Keep an idea | Click **+ Add a new idea file** under **What's next** in `mechanics serve`, or tell an agent: "Add this as an idea in the mechanics: …" |
+| Choose what is next | Reorder `docs/mechanics/roadmap.md` directly or with the **↑**/**↓** buttons under **What's next** in `mechanics serve`. The order is yours: agents don't change it unasked |
+| Agree a design | Click **Mark agreed today** on the mechanic's card in `mechanics serve`, or tell an agent which plan you agree to |
 | Start work | Name the mechanic: "Build the next part of `wall-climb`". Its file leads to the plan, the code and what it depends on |
-| See what a pull request would do to the game | `npm run mechanics:map`, then **Changes** |
+| See what a pull request or local edits would do | `npm run mechanics:map` (then **Changes**), or `npm run mechanics:serve` (then **Diff local** or **Changes**) |
 | Say what you want changed, or have an idea | Write it on its note in the map, or under **Comments**. Then copy all of it to an agent in one go. See [Comments](#comments) |
 | Note what you found while playing | Tell an agent: "Add to `wall-climb` what we saw when playing: …" |
 | Drop something | Say so and why. Its state becomes `cut` and the reason stays, so nobody proposes it again without knowing it |
@@ -60,10 +60,22 @@ and what can't be known. Lines in a file that several mechanics share are split 
 rules of half the game says little about which of them a change touches. A pull request that conflicts with the game is
 shown by what its author changed, and the page says so.
 
-It always shows the main branch and never the files you are working on. Only while the main branch has no mechanics does it
+The static `mechanics map` always shows the main branch and never the files you are working on. Only while the main branch has no mechanics does it
 show the branch you are on, so that you can look before the first merge. It needs git 2.38 or newer, and `gh` signed in
 for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
 makes the page, and `-- --out <file>` puts it somewhere else.
+
+### Live local server (`mechanics serve`)
+
+`npm run mechanics:serve` serves the same map on `http://127.0.0.1:4173` (options: `--port <n>`, `--offline`, `--no-open`):
+
+- **Local working tree or `main`.** Switch between your current branch and working tree (`Local`) and `main` in the header,
+  or click **Diff local** to inspect uncommitted and branch changes against `main` word by word.
+- **Auto-refresh on save.** Watches mechanics files, plans, and game code so edits or newly introduced check contradictions
+  appear in the browser automatically without regenerating the page.
+- **Safe owner edits (in Local view).** Stamp or clear `agreed: YYYY-MM-DD` on a mechanic card, reorder entries in
+  `roadmap.md` with **↑**/**↓** while preserving headings and notes, or create a new `idea` mechanic file under **What's next**.
+  Edit controls are hidden while viewing `main` or comparing a change.
 
 ### Comments
 
@@ -224,7 +236,8 @@ It needs Node 22.18 or newer, also when the game itself is not made with Node.
 
    ```json
    "mechanics": "mechanics",
-   "mechanics:map": "mechanics map"
+   "mechanics:map": "mechanics map",
+   "mechanics:serve": "mechanics serve"
    ```
 
 3. Make `docs/mechanics/config.json`. This one is for a platformer written in Godot:

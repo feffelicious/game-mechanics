@@ -13,6 +13,7 @@ import {
   comparedOf,
   lookOf,
   MUCH_,
+  roadmapEntryStarts,
   shareOf,
   stepOf,
   tagOf,
@@ -21,6 +22,7 @@ import {
   type Deed,
   type Field,
   type Group,
+  type LiveState,
   type Pair,
   type Panel,
   type Parcel,
@@ -48,6 +50,7 @@ import {
 } from "./wall.ts"
 import { brief, clock, day, firstSentence, hasGap, LITS, missing, percent, some, type Bit, type Go, type Lit } from "./words.ts"
 
+type LiveConfig = { source: "main" | "local"; branch: string; folder: string; mcpUrl?: string }
 type Look = { view: View; pair?: Pair | undefined; after: boolean; q: string; lit?: Lit | undefined }
 type Page = Look & {
   past: Look[]
@@ -78,6 +81,7 @@ type Page = Look & {
   copied?: { what: string; ok: boolean } | undefined
   restored?: string | undefined
   restoreWords: string
+  live?: LiveState | undefined
 }
 
 const LOOKS_KEPT = 20
@@ -97,7 +101,16 @@ const today = (now = new Date()) =>
 
 /** @param storage where the comments are kept. The browser may refuse to hand it over, and everything works without */
 export function start(storage: () => Storage | undefined = () => localStorage) {
-  const P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
+  let P = JSON.parse(document.getElementById("data")!.textContent!) as Overview
+  const liveEl = document.getElementById("live")
+  let liveCfg: LiveConfig | undefined
+  if (liveEl?.textContent) {
+    try {
+      liveCfg = JSON.parse(liveEl.textContent) as LiveConfig
+    } catch {
+      liveCfg = undefined
+    }
+  }
   const app = document.getElementById("app")!
   const page: Page = {
     ...opening(P, location.hash),
@@ -116,6 +129,15 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     tall: 0,
     writing: new Set(),
     restoreWords: "",
+    ...(liveCfg
+      ? {
+          live: {
+            ...liveCfg,
+            connected: false,
+            idea: { name: "", area: Object.keys(P.areas)[0] ?? "", desc: "" },
+          },
+        }
+      : {}),
   }
   const store = storeOf(P.project, storage)
   let wallAt = 0
@@ -136,6 +158,72 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     let found = byLayout.get(g)
     if (!found) byLayout.set(g, (found = linksOf(g, w)))
     return found
+  }
+
+  // ── Live local server sync (only active when served by `mechanics serve`) ─────────────────────────────────────────
+  function applyOverview(next: Overview) {
+    P = next
+    layouts.clear()
+    walls.clear()
+    if (page.live) {
+      page.live.source = next.source ?? page.live.source
+      if (next.local?.branch) page.live.branch = next.local.branch
+      if (page.live.idea.area === "" || !(page.live.idea.area in P.areas)) {
+        page.live.idea.area = Object.keys(P.areas)[0] ?? ""
+      }
+    }
+    if (page.view.k === "mech" && !layout().M[page.view.id]) page.view = { k: "wall" }
+    if (page.pair && "local" in page.pair && !P.local) {
+      page.pair = undefined
+      if (page.view.k === "cmp") page.view = { k: "wall" }
+    }
+    if (app.isConnected) draw()
+  }
+  async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const headers: Record<string, string> = {
+      ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers as Record<string, string> | undefined),
+    }
+    const res = await fetch(url, { ...init, ...(Object.keys(headers).length > 0 ? { headers } : {}) })
+    const body = (await res.json().catch(() => ({}))) as T & { error?: string | { message?: string } }
+    if (!res.ok) {
+      const msg = typeof body.error === "string" ? body.error : body.error?.message
+      throw new Error(msg ?? `Request failed (${res.status}).`)
+    }
+    return body
+  }
+  async function fetchOverview(source: "main" | "local") {
+    if (!page.live || typeof fetch !== "function" || !app.isConnected) return
+    try {
+      const next = await apiJson<Overview>(`/api/overview?source=${encodeURIComponent(source)}`)
+      if (!app.isConnected) return
+      page.live.error = undefined
+      applyOverview(next)
+    } catch (e) {
+      if (!app.isConnected) return
+      page.live.error = (e as Error).message
+      draw()
+    }
+  }
+  async function refreshLive(fetchRemote = true) {
+    if (!page.live || typeof fetch !== "function" || !app.isConnected) return
+    page.live.busy = "refresh"
+    page.live.error = undefined
+    draw()
+    try {
+      const next = await apiJson<Overview>("/api/refresh", {
+        method: "POST",
+        body: JSON.stringify({ source: page.live.source, fetch: fetchRemote }),
+      })
+      if (!app.isConnected) return
+      page.live.busy = undefined
+      applyOverview(next)
+    } catch (e) {
+      if (!app.isConnected) return
+      page.live.busy = undefined
+      page.live.error = (e as Error).message
+      draw()
+    }
   }
 
   // ── What is shown ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -199,6 +287,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       if (been >= 0) backTo(page.past.length - trail().length + been)
       else go({ view: { k: "mech", id: to.mech } })
     } else if ("plan" in to) go({ view: { k: "plan", path: to.plan } })
+    else if ("local" in to) go({ view: { k: "cmp" }, pair: { local: true }, after: true, q: "", lit: undefined })
     else if ("talk" in to) go({ view: { k: "talk" } })
     else go({ view: { k: "cmp" }, pair: to, after: true, q: "", lit: undefined })
   }
@@ -212,6 +301,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     if (was !== page.view) {
       page.folds.clear()
       Object.assign(page, { fan: undefined, ring: undefined, over: undefined, copied: undefined, restored: undefined })
+      if (page.live) {
+        page.live.error = undefined
+        page.live.notice = undefined
+      }
     }
     if (before !== shape()) fly()
     // Whoever reads only the new text does so for all of one comparison, and starts the next with what changed.
@@ -482,6 +575,87 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     copyText(textOf(what), (ok) => copied(what, ok))
   }
   function act(deed: Deed, pressed: HTMLElement) {
+    if (deed.do === "setAgreed") {
+      if (!page.live || page.live.source !== "local" || page.pair) return
+      const date = deed.date === "today" ? today() : deed.date
+      page.live.error = undefined
+      page.live.notice = undefined
+      void apiJson<{ overview: Overview }>("/api/edit/agreed", {
+        method: "POST",
+        body: JSON.stringify({ id: deed.id, date }),
+      })
+        .then((res) => {
+          if (page.live) {
+            page.live.notice = date ? `Marked ${P.mechanics[deed.id]?.name ?? deed.id} agreed ${date}.` : "Cleared agreed date."
+          }
+          applyOverview(res.overview)
+        })
+        .catch((e) => {
+          if (page.live) page.live.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "moveRoadmap") {
+      if (!page.live || page.live.source !== "local" || page.pair) return
+      const n = roadmapEntryStarts(P.roadmap).length
+      const nextIdx = deed.index + deed.delta
+      if (nextIdx < 0 || nextIdx >= n) return
+      const order = Array.from({ length: n }, (_, i) => i)
+      ;[order[deed.index], order[nextIdx]] = [order[nextIdx]!, order[deed.index]!]
+      page.live.error = undefined
+      page.live.notice = undefined
+      void apiJson<{ overview: Overview }>("/api/edit/roadmap", {
+        method: "POST",
+        body: JSON.stringify({ order }),
+      })
+        .then((res) => applyOverview(res.overview))
+        .catch((e) => {
+          if (page.live) page.live.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "createIdea") {
+      if (!page.live || page.live.source !== "local" || page.pair) return
+      const name = page.live.idea.name.trim()
+      const area = page.live.idea.area
+      const description = page.live.idea.desc.trim()
+      if (!name) {
+        page.live.error = "Give the new idea a name."
+        return draw()
+      }
+      if (!description) {
+        page.live.error = "Write a short description of what players do."
+        return draw()
+      }
+      page.live.busy = "idea"
+      page.live.error = undefined
+      page.live.notice = undefined
+      draw()
+      void apiJson<{ id: string; file: string; overview: Overview }>("/api/edit/idea", {
+        method: "POST",
+        body: JSON.stringify({ name, area, description }),
+      })
+        .then((res) => {
+          if (page.live) {
+            page.live.busy = undefined
+            page.live.idea.name = ""
+            page.live.idea.desc = ""
+            page.live.notice = `Created ${res.file}.`
+          }
+          page.folds.delete("idea")
+          applyOverview(res.overview)
+        })
+        .catch((e) => {
+          if (page.live) {
+            page.live.busy = undefined
+            page.live.error = (e as Error).message
+          }
+          draw()
+        })
+      return
+    }
     if (deed.do === "copy") return copy(deed.what)
     if (deed.do === "copyBackup") {
       return copyText(backupOf(P, store.talk), (ok) => {
@@ -698,16 +872,18 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function onKey(e: KeyboardEvent) {
     if (!app.isConnected || e.defaultPrevented) return
     const at = e.target as HTMLElement
-    const isTyping = at.matches?.("input, textarea")
+    const isTyping = at.matches?.("input, textarea, select")
     // Out of a field first. What was typed in it stays, there and in the storage.
-    if (e.key === "Escape" && at.matches?.("textarea") && !e.isComposing) {
+    if (e.key === "Escape" && at.matches?.("textarea, select") && !e.isComposing) {
       e.preventDefault()
       return one("#head")?.focus({ preventScroll: true })
     }
     if (e.key === "Escape" && at.matches?.("input") && !e.isComposing) {
       e.preventDefault()
-      if (page.view.k === "results") set(page.lit ? { q: "" } : { q: "", view: { k: page.pair ? "cmp" : "wall" } })
-      else if (page.q !== "") set({ q: "" })
+      if (at.closest(".find")) {
+        if (page.view.k === "results") set(page.lit ? { q: "" } : { q: "", view: { k: page.pair ? "cmp" : "wall" } })
+        else if (page.q !== "") set({ q: "" })
+      }
       const note = page.at !== undefined ? noteOf(page.at) : null
       return (one("#head") ?? (isShown(note) ? note : one(".n[tabindex='0']")))?.focus({ preventScroll: true })
     }
@@ -837,6 +1013,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         ...(page.copied ? { copied: page.copied } : {}),
         ...(page.restored !== undefined ? { restored: page.restored } : {}),
       },
+      ...(page.live ? { live: page.live } : {}),
       P,
       g,
       after: page.after,
@@ -870,8 +1047,9 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   function header(s: Shown): Drawn {
     const { pair, after } = s
     const c = changeOf(P, pair)
-    const inGame = !pair || (after ? "since" in pair : !!c && c.on.length === 0)
-    const tone = inGame ? "" : c ? " on" : " past"
+    const isLocal = !!pair && "local" in pair
+    const inGame = !pair || (after ? "since" in pair : (!!c && c.on.length === 0) || isLocal)
+    const tone = inGame ? "" : c || isLocal ? " on" : " past"
     const search_ = (e: Event) => {
       const q = (e.target as HTMLInputElement).value
       if (q.trim().length > 1) return set({ q, view: { k: "results" } })
@@ -899,6 +1077,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const n = P.problems.length
     // Both sides' words share one place, so the header is as tall in Before as in After and the wall stays put.
     const heads = pair ? [true, false] : [true]
+    const live = page.live
     return h(
       "header",
       { class: `top${pair ? " vs" : ""}${tone}` },
@@ -946,6 +1125,64 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           { type: "button", class: `trouble${inGame ? "" : " hid"}`, onclick: () => go({ view: { k: "wrong" } }) },
           `${some(n, "thing disagrees", "things disagree")} with the code`,
         ),
+      !!live &&
+        h(
+          "div",
+          { class: "live-bar", role: "group", "aria-label": "Live working tree controls" },
+          h(
+            "div",
+            { class: "live-src" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: live.source === "local" ? "y" : "",
+                "aria-pressed": String(live.source === "local"),
+                title: `Show local working tree (${live.branch})`,
+                onclick: () => {
+                  if (live.source !== "local") void fetchOverview("local")
+                },
+              },
+              `Local (${live.branch})`,
+              !!P.local?.dirty && h("span", { class: "dot", "aria-label": "uncommitted edits" }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: live.source === "main" ? "y" : "",
+                "aria-pressed": String(live.source === "main"),
+                title: `Show ${P.main.name}`,
+                onclick: () => {
+                  if (live.source !== "main") void fetchOverview("main")
+                },
+              },
+              P.main.name,
+            ),
+          ),
+          !!P.local &&
+            P.local.changedFiles > 0 &&
+            h(
+              "button",
+              {
+                type: "button",
+                class: `live-btn${isLocal ? " y" : ""}`,
+                onclick: () => follow({ local: true }),
+              },
+              `Diff local (${P.local.changedFiles})`,
+            ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "live-btn",
+              title: "Reload mechanics and open PRs",
+              disabled: live.busy === "refresh",
+              onclick: () => void refreshLive(true),
+            },
+            live.busy === "refresh" ? "Refreshing…" : "Refresh",
+          ),
+        ),
       h(
         "label",
         { class: "find" },
@@ -971,6 +1208,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const talk = `Comments${comments > 0 ? ` ${comments}` : ""}`
     const news = some(drafts, "draft", "drafts")
     const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
+    const isLocal = !!pair && "local" in pair
     const tab = (name: string | Drawn[], on: boolean, next: Partial<Look>, only = false, says?: string) =>
       h(
         "button",
@@ -1001,7 +1239,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           )
         : tab(talk, k === "talk", { view: { k: "talk" } }),
       (!!pair || !!P.since) &&
-        tab(number !== undefined ? `#${number}` : "Compare", k === "cmp", {
+        tab(isLocal ? "Local" : number !== undefined ? `#${number}` : "Compare", k === "cmp", {
           view: { k: "cmp" },
           ...(pair ? {} : { pair: { since: true }, after: true }),
         }),
@@ -1243,6 +1481,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             "div",
             { key: String(after), class: isShown_ ? "" : "hid" },
             title(p, isShown_),
+            isShown_ && liveBanner(),
             h("div", { class: "groups" }, p.groups.map(group)),
           )
         }),
@@ -1469,6 +1708,31 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
   }
 
+  const liveBanner = (): Drawn | false => {
+    const live = page.live
+    if (!live || (!live.error && !live.notice)) return false
+    const isErr = !!live.error
+    return h(
+      "div",
+      { class: `g ${isErr ? "g-bad" : "g-first"} live-msg`, role: isErr ? "alert" : "status" },
+      h("p", {}, live.error ?? live.notice ?? ""),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "lk",
+          "aria-label": "Dismiss message",
+          onclick: () => {
+            live.error = undefined
+            live.notice = undefined
+            draw()
+          },
+        },
+        "Dismiss",
+      ),
+    )
+  }
+
   // ── The lists, and the words on a card ────────────────────────────────────────────────────────────────────────────
   function list(s: Shown): Drawn {
     const p = panelWith(s, page.view, today())
@@ -1498,6 +1762,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
         h("button", { type: "button", onclick: shut }, "Close"),
       ),
       h("div", { "aria-live": "polite" }, title(p, true)),
+      liveBanner(),
       h("div", { class: "groups" }, p.groups.map(group)),
     )
   }
@@ -1613,6 +1878,69 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             b.pieces.map((p) => ("del" in p ? h("del", {}, p.del) : "ins" in p ? h("ins", {}, p.ins) : p.x)),
           )
         }),
+        g.id === "new-idea-box" &&
+          !!page.live &&
+          h(
+            "div",
+            { key: "idea-form", class: "idea-form" },
+            h(
+              "label",
+              {},
+              h("span", {}, "Name"),
+              h("input", {
+                type: "text",
+                value: page.live.idea.name,
+                placeholder: "e.g. Wall jump",
+                oninput: (e: Event) => {
+                  page.live!.idea.name = (e.target as HTMLInputElement).value
+                  page.live!.error = undefined
+                  draw()
+                },
+              }),
+            ),
+            h(
+              "label",
+              {},
+              h("span", {}, "Area"),
+              h(
+                "select",
+                {
+                  value: page.live.idea.area,
+                  onchange: (e: Event) => {
+                    page.live!.idea.area = (e.target as HTMLSelectElement).value
+                    draw()
+                  },
+                },
+                Object.entries(P.areas).map(([key, label]) =>
+                  h("option", { key, value: key, selected: page.live!.idea.area === key }, label),
+                ),
+              ),
+            ),
+            h(
+              "label",
+              {},
+              h("span", {}, "What players do"),
+              h("textarea", {
+                value: page.live.idea.desc,
+                rows: 2,
+                placeholder: "One or two sentences describing the mechanic",
+                oninput: (e: Event) => {
+                  page.live!.idea.desc = (e.target as HTMLTextAreaElement).value
+                  draw()
+                },
+              }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "main",
+                disabled: page.live.busy === "idea",
+                onclick: (e: MouseEvent) => act({ do: "createIdea" }, e.currentTarget as HTMLElement),
+              },
+              page.live.busy === "idea" ? "Creating…" : "Create idea file",
+            ),
+          ),
         !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
         !!g.points?.length &&
           h(
@@ -1649,7 +1977,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     )
   }
 
-  const row = (r: Row): Drawn =>
+  const rowInner = (r: Row): Drawn =>
     h(
       r.go ? "button" : "div",
       {
@@ -1680,6 +2008,39 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       ),
     )
 
+  const row = (r: Row): Drawn =>
+    !r.acts?.length
+      ? rowInner(r)
+      : h(
+          "div",
+          { class: "row-wrap" },
+          rowInner(r),
+          h(
+            "span",
+            { class: "row-acts" },
+            r.acts.map((a) =>
+              h(
+                "button",
+                {
+                  key: `${a.words} ${JSON.stringify(a.deed)}`,
+                  type: "button",
+                  class: "row-act",
+                  "aria-label":
+                    a.words === "↑"
+                      ? `Move ${r.name} up`
+                      : a.words === "↓"
+                        ? `Move ${r.name} down`
+                        : a.words === "×"
+                          ? `Remove ${r.name}`
+                          : a.words,
+                  onclick: (e: MouseEvent) => act(a.deed, e.currentTarget as HTMLElement),
+                },
+                a.words,
+              ),
+            ),
+          ),
+        )
+
   // Which draft answered a comment is worth knowing when that draft is no longer here to say it.
   const fates = fatesOf(P, store.talk.remarks)
   const answered = (r: Remark) => {
@@ -1700,6 +2061,33 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   })
 
   draw()
+  if (page.live && typeof EventSource === "function") {
+    const es = new EventSource("/api/events")
+    const alive = () => {
+      if (app.isConnected) return true
+      es.close()
+      return false
+    }
+    es.onopen = () => {
+      if (!alive() || !page.live) return
+      page.live.connected = true
+      draw()
+    }
+    es.addEventListener("ready", () => {
+      if (!alive() || !page.live) return
+      page.live.connected = true
+      draw()
+    })
+    es.addEventListener("overview", () => {
+      if (!alive() || !page.live) return
+      void fetchOverview(page.live.source)
+    })
+    es.onerror = () => {
+      if (!alive() || !page.live) return
+      page.live.connected = false
+      draw()
+    }
+  }
   app.addEventListener("focusin", onFocus)
   app.addEventListener("focusout", onFocus)
   document.addEventListener("keydown", onKey)
@@ -1718,6 +2106,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
 export function headline(P: Overview, pair: Pair | undefined, after: boolean, now = Date.now()): [string, string] {
   const c = changeOf(P, pair)
   const step = stepOf(P, pair)
+  if (pair && "local" in pair) {
+    if (after) return ["Your local working tree.", `In colour, what changed compared to ${P.main.name}.`]
+    return [`The game in ${P.main.name}.`, ""]
+  }
   if (c && after)
     return [
       `With #${c.number}, which isn’t in the game.`,
@@ -1732,6 +2124,13 @@ export function headline(P: Overview, pair: Pair | undefined, after: boolean, no
   if (pair && "since" in pair && !after)
     return [`The game on ${day(P.since!.at)}.`, P.since!.compared.told ? "" : "The states shown are mostly today’s."]
   if (pair && after) return ["The game as it is now.", `In colour, what changed since ${day(P.since!.at)}.`]
+  if (P.source === "local") {
+    const branch = P.local?.branch ?? P.main.name
+    return [
+      `Working tree (${branch}).`,
+      `${P.local?.dirty ? "Uncommitted edits present. " : ""}Read ${clock(P.made)}.`,
+    ]
+  }
   const old = Math.floor((now - Date.parse(P.made)) / DAY)
   const read =
     P.stale !== undefined
@@ -1744,6 +2143,11 @@ export function headline(P: Overview, pair: Pair | undefined, after: boolean, no
 
 /** What stands on the two buttons, Before and After. */
 export function sidesOf(P: Overview, pair: Pair): [small: string, name: string][] {
+  if ("local" in pair)
+    return [
+      ["Before", P.main.name],
+      ["After", P.local?.branch ? `Local (${P.local.branch})` : "Local"],
+    ]
   const c = changeOf(P, pair)
   if (c)
     return [
@@ -1772,9 +2176,11 @@ export function opening(P: Overview, hash: string): Look {
     ? { change }
     : P.steps.some((s) => s.id === step)
       ? { step }
-      : words.has("since") && P.since
-        ? { since: true }
-        : undefined
+      : words.has("local") && P.local
+        ? { local: true }
+        : words.has("since") && P.since
+          ? { since: true }
+          : undefined
   const id = words.get("mechanic")
   const plan = words.get("plan")
   const view = words.get("view")
@@ -1797,6 +2203,7 @@ export function hashOf(at: Look): string {
   const words = new URLSearchParams()
   if (at.pair && "change" in at.pair) words.set("change", String(at.pair.change))
   if (at.pair && "step" in at.pair) words.set("step", at.pair.step)
+  if (at.pair && "local" in at.pair) words.set("local", "")
   if (at.pair && "since" in at.pair) words.set("since", "")
   if (at.pair && !at.after) words.set("side", "before")
   if (at.view.k === "mech") words.set("mechanic", at.view.id)

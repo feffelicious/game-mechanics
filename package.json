@@ -1,6 +1,6 @@
 {
   "name": "game-mechanics",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Keeps track of what a game has and what is planned, next to its code: a check, and a map to look at.",
   "private": true,
   "type": "module",

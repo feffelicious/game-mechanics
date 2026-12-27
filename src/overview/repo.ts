@@ -1,6 +1,7 @@
 /** What the overview asks git and GitHub. It never changes a branch, the index or the files on the disk. */
 import { execFileSync } from "node:child_process"
-import { resolve } from "node:path"
+import { readFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { Changed } from "./compare.ts"
 
@@ -132,6 +133,51 @@ export class Repo {
       out.push({ path, lines: (Number(m[1]) || 0) + (Number(m[2]) || 0) })
     }
     return out
+  }
+
+  /** The current checked-out branch name, or HEAD when detached. */
+  branch(): string {
+    return this.ask("branch", "--show-current") ?? "HEAD"
+  }
+
+  /** Whether the working tree has staged, unstaged, or untracked changes. */
+  isDirty(): boolean {
+    try {
+      return this.git("status", "--porcelain", "--untracked-files=normal").trim() !== ""
+    } catch {
+      return false
+    }
+  }
+
+  /** What differs between `from` and the working tree on disk, including untracked non-ignored files. */
+  changedWorktree(from: string): Changed[] {
+    // Diffing `from` directly against the working tree covers staged + unstaged + committed-on-branch changes in one call.
+    const parts = this.git("diff", "--numstat", "--relative", "-M", "-z", from).split("\0")
+    const byPath = new Map<string, number>()
+    for (let i = 0; i < parts.length; i++) {
+      const m = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i]!)
+      if (!m) continue
+      const path = m[3] !== "" ? m[3]! : parts[(i += 2)]!
+      byPath.set(path, (Number(m[1]) || 0) + (Number(m[2]) || 0))
+    }
+    // Include untracked non-ignored files on disk.
+    try {
+      const untracked = zero(this.git("ls-files", "-z", "--others", "--exclude-standard"))
+      for (const path of untracked) {
+        if (byPath.has(path)) continue
+        let lines = 1
+        try {
+          const text = readFileSync(join(this.root, path), "utf8")
+          lines = text === "" ? 0 : text.split(/\r?\n/).length
+        } catch {
+          lines = 1
+        }
+        byPath.set(path, lines)
+      }
+    } catch {
+      // Fall back to tracked diff only.
+    }
+    return [...byPath.entries()].map(([path, lines]) => ({ path, lines }))
   }
 
   /** `b` merged into `a`, in memory: the tree it would make, and the files that can't be merged. */
