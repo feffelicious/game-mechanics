@@ -843,6 +843,7 @@ describe("live local server mode in the page", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve()
   }
   const openLive = (data: Overview, boot: { source: "main" | "local"; branch: string; folder: string }, hash = "") => {
+    const disk = memory()
     history.replaceState(null, "", hash || "/")
     document.body.innerHTML =
       `<div id="app"></div>` +
@@ -850,7 +851,7 @@ describe("live local server mode in the page", () => {
       `<script type="application/json" id="live"></script>`
     $("#data").textContent = JSON.stringify(data)
     $("#live").textContent = JSON.stringify(boot)
-    start(() => memory())
+    start(() => disk)
   }
   let fetchMock: ReturnType<typeof vi.fn>
 
@@ -1011,5 +1012,205 @@ describe("live local server mode in the page", () => {
     expect(location.hash).toBe("#local=")
     expect($("#head").textContent).toContain("Local working tree")
   })
+
+  it("unifies Comments and Tasks: defaults Plan to Draft PR, shows honest queued notice, resolves/releases linked comments, and keeps 5 mobile tabs", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    const openWorkbench = (hash = "") => {
+      const disk = memory()
+      history.replaceState(null, "", hash || "/")
+      document.body.innerHTML =
+        `<div id="app"></div>` +
+        `<script type="application/json" id="data"></script>` +
+        `<script type="application/json" id="live"></script>`
+      $("#data").textContent = JSON.stringify(localP)
+      $("#live").textContent = JSON.stringify({
+        source: "local",
+        branch: "main",
+        folder: "docs/mechanics",
+        mcpUrl: "http://127.0.0.1:4173/mcp",
+      })
+      start(() => disk)
+    }
+
+    // Initial GET /api/tasks returns no connected agent and no tasks.
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ tasks: [], talk: null, agentConnected: false }) })
+    openWorkbench()
+    await settle()
+
+    // Mobile nav stays at 5 clean tabs (no separate Workbench tab).
+    Object.assign(window, { innerWidth: 390, innerHeight: 844 })
+    window.dispatchEvent(new Event("resize"))
+    expect(shown(".seg button")).toHaveLength(5)
+    Object.assign(window, { innerWidth: 1440, innerHeight: 780 })
+    window.dispatchEvent(new Event("resize"))
+
+    // Write a comment on `run`, then click `Plan` on `ice`.
+    note("run").click()
+    const cardInput = shown(".card textarea")[0] as HTMLTextAreaElement
+    cardInput.value = "Make the skid louder."
+    cardInput.dispatchEvent(new Event("input"))
+    shown(".card .say button").find((b) => b.textContent === "Add")!.click()
+    note("ice").click()
+    button("Plan")!.click()
+
+    // Plan defaults to Draft PR; Build switches to Work directly; Plan switches back to Draft PR.
+    expect(button("Plan")!.getAttribute("aria-pressed")).toBe("true")
+    expect(button("Draft PR")!.getAttribute("aria-pressed")).toBe("true")
+    button("Build")!.click()
+    expect(button("Work directly")!.getAttribute("aria-pressed")).toBe("true")
+    button("Plan")!.click()
+    expect(button("Draft PR")!.getAttribute("aria-pressed")).toBe("true")
+    const picker = document.querySelector<HTMLSelectElement>('select[aria-label="Add a mechanic to this task"]')!
+    expect(picker.selectedIndex).toBe(0)
+    expect(picker.options[picker.selectedIndex]?.textContent).toBe("+ Add mechanic…")
+    expect($(".panel").textContent).toContain("Unsent comments (1)")
+
+    // Send to agent while no agent is connected -> honest queued notice + remarkIds sent.
+    let sentRemarkId = ""
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { intent: string; delivery: string; remarkIds?: string[]; notes: string[]; prompt: string; title: string }
+      expect(payload.intent).toBe("plan")
+      expect(payload.delivery).toBe("draft-pr")
+      expect(payload.notes).toEqual(expect.arrayContaining(["ice", "run"]))
+      expect(payload.remarkIds).toHaveLength(1)
+      sentRemarkId = payload.remarkIds![0]!
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          agentConnected: false,
+          task: {
+            id: "tsk_1",
+            intent: "plan",
+            delivery: "draft-pr",
+            title: payload.title,
+            notes: payload.notes,
+            remarkIds: payload.remarkIds,
+            prompt: payload.prompt,
+            status: "queued",
+            createdAt: "2026-02-11T12:00:00Z",
+            updatedAt: "2026-02-11T12:00:00Z",
+            questions: [],
+            updates: [],
+          },
+        }),
+      }
+    })
+    button("Send to agent")!.click()
+    await settle()
+
+    expect($(".live-msg").textContent).toContain("Task queued — run work_on_next_task")
+    expect($(".live-msg").textContent).not.toContain("sent to connected agent")
+    // Comment is tracked in the active task, NOT duplicated as an orphan "Copied manually" / "with an agent" block.
+    expect($(".panel").textContent).not.toContain("Copied manually")
+    expect($(".panel").textContent).toContain("Active task")
+
+    // Cancelling the task returns the linked comment to Unsent comments!
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        agentConnected: false,
+        task: {
+          id: "tsk_1",
+          intent: "plan",
+          delivery: "draft-pr",
+          title: "Plan: Ice, Run and skid",
+          notes: ["ice", "run"],
+          remarkIds: [sentRemarkId],
+          prompt: "Plan.",
+          status: "cancelled",
+          createdAt: "2026-02-11T12:00:00Z",
+          updatedAt: "2026-02-11T12:01:00Z",
+          questions: [],
+          updates: [],
+        },
+      }),
+    })
+    button("Cancel")!.click()
+    await settle()
+    expect($(".panel").textContent).toContain("Unsent comments (1)")
+
+    // Connect an agent fold shows work_on_next_task first and renders no raw backticks.
+    button("Connect an agent")!.click()
+    expect($(".panel").textContent).toContain("work_on_next_task")
+    expect($(".panel").textContent).not.toContain("`")
+  })
+
+  it("answers agent questions and resolves comments + stamps agreed date when agreeing a finished direct task", async () => {
+    const localP = game.ask({ includeLocal: true, source: "local" })
+    const storage = memory({
+      [`game-mechanics comments: ${localP.project}`]: JSON.stringify({
+        remarks: [{ id: "rm_done", note: "ice", words: "Add frost.", sent: DAY_ }],
+        begun: {},
+        agreed: {},
+      }),
+    })
+    const openTask = {
+      id: "tsk_2",
+      intent: "plan" as const,
+      delivery: "direct" as const,
+      title: "Plan: Ice",
+      notes: ["ice"],
+      remarkIds: ["rm_done"],
+      prompt: "Plan ice.",
+      status: "waiting_for_human" as const,
+      createdAt: "2026-02-11T12:00:00Z",
+      updatedAt: "2026-02-11T12:01:00Z",
+      agent: "hopper-bot",
+      questions: [{ id: "q_1", note: "ice", question: "Should ice melt?", options: ["Yes", "No"], createdAt: "2026-02-11T12:01:00Z" }],
+      updates: [],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ tasks: [openTask], talk: null, agentConnected: true }) })
+
+    history.replaceState(null, "", "#view=comments")
+    document.body.innerHTML =
+      `<div id="app"></div>` +
+      `<script type="application/json" id="data"></script>` +
+      `<script type="application/json" id="live"></script>`
+    $("#data").textContent = JSON.stringify(localP)
+    $("#live").textContent = JSON.stringify({
+      source: "local",
+      branch: "main",
+      folder: "docs/mechanics",
+      mcpUrl: "http://127.0.0.1:4173/mcp",
+    })
+    start(() => storage)
+    await settle()
+
+    expect($("#head").textContent).toContain("1 question waiting")
+    expect($(".panel").textContent).toContain("Should ice melt?")
+
+    // Click option "Yes" -> posts answer, then task finishes -> linked comment moves to Answered earlier (1)!
+    const finishedTask = {
+      ...openTask,
+      status: "done" as const,
+      summary: "Drafted ice plan.",
+      questions: [{ ...openTask.questions[0]!, answer: "Yes", answeredAt: "2026-02-11T12:02:00Z" }],
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ task: finishedTask, agentConnected: true }) })
+    button("Yes")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain("Answer sent to connected agent.")
+    expect($(".panel").textContent).toContain("Answered earlier (1)")
+    expect(button("Agree & stamp date")).toBeDefined()
+
+    // Clicking Agree & stamp date posts /api/tasks/tsk_2/agree and confirms stamped files.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        task: { ...finishedTask, agreedAt: DAY_ },
+        stamped: ["ice"],
+        overview: localP,
+        agentConnected: true,
+      }),
+    })
+    button("Agree & stamp date")!.click()
+    await settle()
+    expect($(".live-msg").textContent).toContain(`Agreed and stamped agreed: ${DAY_} on ice.`)
+    expect($(".panel").textContent).toContain("Completed tasks (1)")
+  })
 })
+
 

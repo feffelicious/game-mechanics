@@ -15,18 +15,24 @@ const drawnAs = new WeakMap<Node, Drawn>()
 
 function fill(el: Element, next: Drawn) {
   const was = drawnAs.get(el)?.props ?? {}
+  let selectValue: string | undefined
   for (const name of new Set([...Object.keys(was), ...Object.keys(next.props)])) {
     const value = next.props[name]
     if (name === "key") continue
     if (name.startsWith("on")) (el as unknown as Record<string, unknown>)[name] = value ?? null
     else if (name === "value") {
-      if ((el as HTMLInputElement).value !== value) (el as HTMLInputElement).value = String(value)
+      if (el.tagName === "SELECT") selectValue = value === undefined ? "" : String(value)
+      else if ((el as HTMLInputElement).value !== value) (el as HTMLInputElement).value = String(value)
     } else if (value === was[name]) continue
     else if (value === undefined || value === false) el.removeAttribute(name)
     else el.setAttribute(name, value === true ? "" : String(value))
   }
   drawnAs.set(el, next)
   patch(el, next.kids)
+  if (selectValue !== undefined) {
+    const sel = el as HTMLSelectElement
+    if (sel.value !== selectValue || sel.selectedIndex < 0) sel.value = selectValue
+  }
 }
 
 /** Make `parent` hold `kids`, keeping every element that is still there. */

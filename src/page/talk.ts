@@ -167,16 +167,80 @@ export function answeredBy(c: Change, remarks: Remark[]): Map<number, Remark> {
   return out
 }
 
-/** `done`: answered by a change that is no longer open. */
-export type Fate = { k: "unsent" | "away" } | { k: "answered" | "done"; by: number }
+/** Lightweight browser-side view of workbench tasks (types are erased by html.ts). */
+export type TaskIntentView = "draft" | "plan" | "build" | "review" | "ask"
+export type TaskDeliveryView = "direct" | "draft-pr"
+export type TaskStatusView = "queued" | "working" | "waiting_for_human" | "done" | "cancelled"
+export type TaskQuestionView = {
+  id: string
+  note?: string
+  question: string
+  options: string[]
+  createdAt: string
+  answer?: string
+  answeredAt?: string
+}
+export type TaskUpdateView = {
+  at: string
+  by: "human" | "agent"
+  kind: string
+  message: string
+  changed?: string[]
+  pull?: number
+  branch?: string
+}
+export type TaskView = {
+  id: string
+  intent: TaskIntentView
+  delivery: TaskDeliveryView
+  title: string
+  notes: string[]
+  pull?: number
+  remarkIds?: string[]
+  prompt: string
+  status: TaskStatusView
+  createdAt: string
+  updatedAt: string
+  agent?: string
+  summary?: string
+  branch?: string
+  pr?: number
+  changed?: string[]
+  agreedAt?: string
+  questions: TaskQuestionView[]
+  updates: TaskUpdateView[]
+}
+
+/** Draft notes and plans default to Draft PR (preserving review-before-agree); direct work stays selectable. */
+export const defaultTaskDelivery = (intent: TaskIntentView): TaskDeliveryView =>
+  intent === "draft" || intent === "plan" ? "draft-pr" : "direct"
+
+/** `done`: answered by a change that is no longer open; `task` / `taskDone`: tracked by a live workbench task. */
+export type Fate =
+  | { k: "unsent" | "away" }
+  | { k: "answered" | "done"; by: number }
+  | { k: "task"; id: string; status: TaskStatusView }
+  | { k: "taskDone"; id: string; title: string; pr?: number }
 /** What has become of each comment, by its id. */
-export function fatesOf(P: Overview, remarks: Remark[]): Map<string, Fate> {
+export function fatesOf(P: Overview, remarks: Remark[], tasks?: TaskView[]): Map<string, Fate> {
   const by = new Map<string, number>()
   for (const c of P.changes) for (const r of answeredBy(c, remarks).values()) if (!by.has(r.id)) by.set(r.id, c.number)
+  const byRemark = new Map<string, TaskView>()
+  if (tasks) {
+    // Tasks arrive newest first; first match is the latest task for a given remark id.
+    for (const t of tasks) for (const rid of t.remarkIds ?? []) if (!byRemark.has(rid)) byRemark.set(rid, t)
+  }
   const fate = (r: Remark): Fate => {
     if (r.sent === undefined) return { k: "unsent" }
     const found = by.get(r.id)
     if (found !== undefined) return { k: "answered", by: found }
+    const linked = byRemark.get(r.id)
+    if (linked) {
+      if (linked.status === "cancelled") return { k: "unsent" }
+      if (linked.status === "done")
+        return { k: "taskDone", id: linked.id, title: linked.title, ...(linked.pr !== undefined ? { pr: linked.pr } : {}) }
+      return { k: "task", id: linked.id, status: linked.status }
+    }
     const at = P.changes.find((c) => c.number === (r.answered ?? r.pull))
     if (r.answered !== undefined && !at) return { k: "done", by: r.answered }
     // An agent may do as it was told without saying so: the question is gone, or nothing is changed for that comment now.
@@ -358,4 +422,108 @@ ${steps
   .map((s, i) => `${i + 1}. ${s}`)
   .join("\n")}
 `
+}
+
+/** Compose a clear, game-agnostic prompt and title for any unified workbench task (comments + intent + delivery). */
+export function composeWorkPrompt(
+  P: Overview,
+  input: {
+    intent: TaskIntentView
+    delivery: TaskDeliveryView
+    notes: string[]
+    pull?: number
+    instructions: string
+    remarks: Remark[]
+  },
+): { title: string; prompt: string; notes: string[]; items: { note?: string; name?: string; pull?: number; ask?: string; words: string }[] } {
+  const { intent, delivery, pull, remarks } = input
+  const instructions = input.instructions.trim()
+  const notes = [...new Set([...input.notes, ...remarks.flatMap((r) => (r.note !== undefined ? [r.note] : []))])].filter(Boolean)
+  const items = remarks.map((r) => ({
+    ...(r.note !== undefined ? { note: r.note } : {}),
+    ...(r.name !== undefined ? { name: r.name } : {}),
+    ...(r.pull !== undefined ? { pull: r.pull } : {}),
+    ...(r.ask !== undefined ? { ask: r.ask } : {}),
+    words: r.words,
+  }))
+  const noteNames = notes.map((id) => P.mechanics[id]?.name ?? id)
+  const intentTitle: Record<TaskIntentView, string> = {
+    draft: "Draft notes",
+    plan: "Plan",
+    build: "Build",
+    review: "Review PR",
+    ask: "Discuss",
+  }
+  const title =
+    intent === "review" && pull !== undefined
+      ? `Review PR #${pull}`
+      : noteNames.length > 0
+        ? `${intentTitle[intent]}: ${noteNames.slice(0, 3).join(", ")}${noteNames.length > 3 ? ` +${noteNames.length - 3}` : ""}`
+        : instructions
+          ? `${intentTitle[intent]}: ${instructions.split(/\r?\n/)[0]!.slice(0, 60)}`
+          : remarks.length > 0
+            ? `${intentTitle[intent]} (${remarks.length} ${remarks.length === 1 ? "comment" : "comments"})`
+            : `${intentTitle[intent]} task`
+
+  if (intent === "draft" && delivery === "draft-pr" && remarks.length > 0) {
+    const base = taskOf(P, remarks)
+    const extra = instructions ? `\nAdditional instructions:\n${quotedLines(instructions)}\n` : ""
+    return { title, prompt: `${base}${extra}`, notes, items }
+  }
+
+  const lines: string[] = []
+  lines.push(`Project: ${P.title}${P.repo !== undefined ? ` (${P.repo})` : ""}`)
+  lines.push(`Task: ${intentTitle[intent]} (delivery: ${delivery === "draft-pr" ? "open a draft pull request on a branch" : "work directly on the current branch"})`)
+  if (notes.length > 0) {
+    lines.push("")
+    lines.push("Referenced mechanics:")
+    for (const id of notes) {
+      const m = P.mechanics[id]
+      lines.push(`- ${m?.name ?? id} (${P.folder}/${id}.md${m ? `, state: ${m.state}` : ""})`)
+    }
+  }
+  if (pull !== undefined) {
+    lines.push("")
+    lines.push(`Target pull request: ${pullName(P, pull)}`)
+  }
+  if (remarks.length > 0) {
+    lines.push("")
+    lines.push("Owner comments:")
+    remarks.forEach((r, i) => {
+      const where = r.note !== undefined ? ` (${P.folder}/${r.note}.md)` : ""
+      lines.push(`${i + 1}. ${nameOfRemark(P, r)}${where}`)
+      lines.push(quotedLines(r.words))
+    })
+  }
+  if (instructions) {
+    lines.push("")
+    lines.push("Owner instructions:")
+    lines.push(quotedLines(instructions))
+  }
+  lines.push("")
+  lines.push("How to work:")
+  lines.push("- Read the referenced mechanic files, their dependencies (`depends_on`), and any linked plans first.")
+  if (intent === "draft") {
+    lines.push(`- Edit only the mechanic documentation in \`${P.folder}\`. Build nothing.`)
+  } else if (intent === "plan") {
+    lines.push(
+      `- Write or update the plan file${P.plansFolder ? ` in \`${P.plansFolder}\`` : ""} (with no \`Status\` line), link it in the mechanic's \`plans:\`, and set \`state: planned\`. Build no code yet.`,
+    )
+  } else if (intent === "build") {
+    lines.push("- Implement the feature or fix, update the mechanic file(s) (`state`, `code`, `owns`, `Known gaps`) in the same change, and run the project's tests and build.")
+  } else if (intent === "review") {
+    lines.push("- Review the pull request against the mechanics files, check for contradictions or missing player-facing descriptions, and summarize your findings.")
+  } else {
+    lines.push("- Answer the owner's question or explore design trade-offs concisely without editing files unless asked.")
+  }
+  if (delivery === "draft-pr") {
+    lines.push("- Work on a branch and open (or update) a draft pull request for review before merging.")
+  } else {
+    lines.push("- Apply changes directly on the current branch so the owner can inspect them in the live local map.")
+  }
+  lines.push("- Leave the roadmap's order to the owner.")
+  lines.push("- Ask concise clarifying questions via `ask_question` if anything is ambiguous.")
+  lines.push("- Run `check_mechanics` before finishing, then report your summary and changed mechanic ids via `complete_task`.")
+
+  return { title, prompt: lines.join("\n"), notes, items }
 }

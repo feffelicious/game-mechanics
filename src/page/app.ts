@@ -4,7 +4,19 @@
  */
 import type { Overview } from "../overview/types.ts"
 import { h, patch, type Drawn } from "./dom.ts"
-import { backupOf, cardField, countsOf, draftsToRead, editKey, fieldKey, panelWith, parcelKey, parcelText, waiting } from "./drafts.ts"
+import {
+  backupOf,
+  cardField,
+  countsOf,
+  draftsToRead,
+  editKey,
+  fieldKey,
+  isActiveWorkTask,
+  panelWith,
+  parcelKey,
+  parcelText,
+  waiting,
+} from "./drafts.ts"
 import { inState, search } from "./find.ts"
 import { areaName, layOut, paintOf, side, type Layout } from "./map.ts"
 import {
@@ -31,7 +43,18 @@ import {
   type Shown,
   type View,
 } from "./panels.ts"
-import { fatesOf, storeOf, talkFrom, type Remark, type Talk } from "./talk.ts"
+import {
+  composeWorkPrompt,
+  defaultTaskDelivery,
+  fatesOf,
+  storeOf,
+  talkFrom,
+  type Remark,
+  type Talk,
+  type TaskDeliveryView,
+  type TaskIntentView,
+  type TaskView,
+} from "./talk.ts"
 import {
   boardOf,
   heldOf,
@@ -48,7 +71,7 @@ import {
   type Room,
   type Wall,
 } from "./wall.ts"
-import { brief, clock, day, firstSentence, hasGap, LITS, missing, percent, some, type Bit, type Go, type Lit } from "./words.ts"
+import { bits, brief, clock, day, firstSentence, hasGap, LITS, missing, percent, some, type Bit, type Go, type Lit } from "./words.ts"
 
 type LiveConfig = { source: "main" | "local"; branch: string; folder: string; mcpUrl?: string }
 type Look = { view: View; pair?: Pair | undefined; after: boolean; q: string; lit?: Lit | undefined }
@@ -134,12 +157,50 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
           live: {
             ...liveCfg,
             connected: false,
+            agentConnected: false,
+            tasks: [],
+            composer: {
+              intent: "draft",
+              delivery: defaultTaskDelivery("draft"),
+              deliveryPinned: false,
+              notes: [],
+              instructions: "",
+            },
+            answers: {},
+            replies: {},
             idea: { name: "", area: Object.keys(P.areas)[0] ?? "", desc: "" },
           },
         }
       : {}),
   }
-  const store = storeOf(P.project, storage)
+  const rawStore = storeOf(P.project, storage)
+  let talkSyncTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleTalkSync = () => {
+    if (!page.live?.mcpUrl || typeof fetch !== "function" || !app.isConnected) return
+    clearTimeout(talkSyncTimer)
+    talkSyncTimer = setTimeout(() => {
+      if (!app.isConnected) return
+      void fetch("/api/talk", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rawStore.talk),
+      }).catch(() => {})
+    }, 150)
+  }
+  const store = {
+    ...rawStore,
+    get talk() {
+      return rawStore.talk
+    },
+    get kept() {
+      return rawStore.kept
+    },
+    again: () => rawStore.again(),
+    change: (how: (talk: Talk) => void) => {
+      rawStore.change(how)
+      scheduleTalkSync()
+    },
+  }
   let wallAt = 0
   let landing: ReturnType<typeof setTimeout> | undefined
   let pointing: ReturnType<typeof setTimeout> | undefined
@@ -160,7 +221,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     return found
   }
 
-  // ── Live local server sync (only active when served by `mechanics serve`) ─────────────────────────────────────────
+  // ── Live local server & workbench sync (only active when served by `mechanics serve`) ─────────────────────────────
   function applyOverview(next: Overview) {
     P = next
     layouts.clear()
@@ -208,6 +269,35 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       draw()
     }
   }
+  async function fetchTasks() {
+    if (!page.live?.mcpUrl || typeof fetch !== "function" || !app.isConnected) return
+    try {
+      const res = await apiJson<{ tasks: TaskView[]; talk?: unknown; agentConnected?: boolean }>("/api/tasks")
+      if (!app.isConnected || !page.live) return
+      page.live.tasks = res.tasks ?? []
+      if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+      if (
+        res.talk &&
+        rawStore.talk.remarks.length === 0 &&
+        Object.keys(rawStore.talk.begun).length === 0 &&
+        Object.keys(rawStore.talk.agreed).length === 0
+      ) {
+        const hydrated = talkFrom(JSON.stringify(res.talk))
+        if (hydrated.remarks.length > 0 || Object.keys(hydrated.agreed).length > 0) {
+          rawStore.change((t) => {
+            t.remarks = hydrated.remarks
+            t.begun = hydrated.begun
+            t.agreed = hydrated.agreed
+          })
+        }
+      }
+      draw()
+    } catch (e) {
+      if (!app.isConnected || !page.live) return
+      page.live.error = (e as Error).message
+      draw()
+    }
+  }
   async function refreshLive(fetchRemote = true) {
     if (!page.live || typeof fetch !== "function" || !app.isConnected) return
     page.live.busy = "refresh"
@@ -221,6 +311,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       if (!app.isConnected) return
       page.live.busy = undefined
       applyOverview(next)
+      if (page.live.mcpUrl) void fetchTasks()
     } catch (e) {
       if (!app.isConnected) return
       page.live.busy = undefined
@@ -657,6 +748,218 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
             page.live.busy = undefined
             page.live.error = (e as Error).message
           }
+          draw()
+        })
+      return
+    }
+    if (deed.do === "startTask") {
+      if (!page.live?.mcpUrl) return
+      page.live.composer.intent = deed.intent
+      page.live.composer.delivery = defaultTaskDelivery(deed.intent)
+      page.live.composer.deliveryPinned = false
+      page.live.composer.notes = deed.note ? [deed.note] : []
+      page.live.composer.pull = deed.pull
+      page.live.error = undefined
+      page.live.notice = undefined
+      go({ view: { k: "talk" } })
+      return
+    }
+    if (deed.do === "addTaskNote") {
+      if (!page.live?.mcpUrl) return
+      if (!page.live.composer.notes.includes(deed.note)) page.live.composer.notes = [...page.live.composer.notes, deed.note]
+      page.live.error = undefined
+      page.live.notice = undefined
+      go({ view: { k: "talk" } })
+      return
+    }
+    if (deed.do === "sendTask" || deed.do === "copyTask") {
+      if (!page.live?.mcpUrl) return
+      const curFates = fatesOf(P, store.talk.remarks, page.live.tasks)
+      const unsentRemarks = store.talk.remarks.filter((r) => curFates.get(r.id)!.k === "unsent")
+      if (unsentRemarks.some((r) => store.talk.begun[editKey(r.id)])) {
+        store.change((talk) => {
+          for (const r of unsentRemarks) {
+            const begun = talk.begun[editKey(r.id)]
+            if (begun) settled(talk, { key: editKey(r.id), to: begun, edit: r.id }, begun.words.trim())
+            page.writing.delete(editKey(r.id))
+          }
+        })
+      }
+      const { intent, delivery, notes, pull, instructions } = page.live.composer
+      if (unsentRemarks.length === 0 && instructions.trim() === "" && notes.length === 0 && pull === undefined) {
+        page.live.error = "Write instructions, add a comment, or pick a mechanic first."
+        return draw()
+      }
+      const built = composeWorkPrompt(P, {
+        intent,
+        delivery,
+        notes,
+        ...(pull !== undefined ? { pull } : {}),
+        instructions,
+        remarks: unsentRemarks,
+      })
+      if (deed.do === "copyTask") {
+        copyText(built.prompt, (ok) => {
+          if (page.live) {
+            page.live.error = ok ? undefined : "This browser wouldn’t copy the prompt."
+            page.live.notice = ok ? "Task prompt copied — paste it into any agent." : undefined
+          }
+          draw()
+        })
+        return
+      }
+      const remarkIds = unsentRemarks.map((r) => r.id)
+      page.live.busy = "task"
+      page.live.error = undefined
+      page.live.notice = undefined
+      draw()
+      void apiJson<{ task: TaskView; agentConnected?: boolean }>("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          intent,
+          delivery,
+          title: built.title,
+          notes: built.notes,
+          ...(pull !== undefined ? { pull } : {}),
+          ...(remarkIds.length > 0 ? { remarkIds } : {}),
+          items: built.items,
+          prompt: built.prompt,
+        }),
+      })
+        .then((res) => {
+          if (remarkIds.length > 0) {
+            store.change((talk) => {
+              for (const r of talk.remarks) if (remarkIds.includes(r.id)) r.sent ??= today()
+            })
+          }
+          if (page.live) {
+            page.live.busy = undefined
+            page.live.tasks = [res.task, ...page.live.tasks.filter((t) => t.id !== res.task.id)]
+            if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            page.live.composer.instructions = ""
+            page.live.composer.notes = []
+            page.live.composer.pull = undefined
+            page.live.composer.deliveryPinned = false
+            page.live.notice = res.agentConnected
+              ? "Task sent to connected agent."
+              : "Task queued — run work_on_next_task in your agent to pick it up."
+          }
+          draw()
+        })
+        .catch((e) => {
+          if (page.live) {
+            page.live.busy = undefined
+            page.live.error = (e as Error).message
+          }
+          draw()
+        })
+      return
+    }
+    if (deed.do === "answerTask") {
+      if (!page.live?.mcpUrl) return
+      const clean = deed.answer.trim()
+      if (!clean) {
+        page.live.error = "Write an answer first."
+        return draw()
+      }
+      page.live.error = undefined
+      page.live.notice = undefined
+      void apiJson<{ task: TaskView; agentConnected?: boolean }>(`/api/tasks/${encodeURIComponent(deed.taskId)}/answer`, {
+        method: "POST",
+        body: JSON.stringify({ questionId: deed.questionId, answer: clean }),
+      })
+        .then((res) => {
+          if (page.live) {
+            page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
+            delete page.live.answers[`${deed.taskId}:${deed.questionId}`]
+            if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            page.live.notice = res.agentConnected
+              ? "Answer sent to connected agent."
+              : "Answer saved — run work_on_next_task in your agent to continue."
+          }
+          draw()
+        })
+        .catch((e) => {
+          if (page.live) page.live.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "agreeTask") {
+      if (!page.live?.mcpUrl) return
+      const on = today()
+      page.live.error = undefined
+      page.live.notice = undefined
+      void apiJson<{ task: TaskView; stamped?: string[]; overview?: Overview; agentConnected?: boolean }>(
+        `/api/tasks/${encodeURIComponent(deed.taskId)}/agree`,
+        { method: "POST", body: JSON.stringify({ on }) },
+      )
+        .then((res) => {
+          if (res.task.pr !== undefined) {
+            store.change((talk) => {
+              talk.agreed[res.task.pr!] = on
+            })
+          }
+          if (page.live) {
+            page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
+            if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            page.live.notice =
+              res.stamped && res.stamped.length > 0
+                ? `Agreed and stamped agreed: ${on} on ${res.stamped.join(", ")}.`
+                : res.task.pr !== undefined
+                  ? res.agentConnected
+                    ? `Agreement sent to connected agent for PR #${res.task.pr}.`
+                    : `Agreement recorded for PR #${res.task.pr} — run work_on_next_task in your agent to stamp Agreed: ${on}.`
+                  : `Marked done (${on}).`
+          }
+          if (res.overview) applyOverview(res.overview)
+          else draw()
+        })
+        .catch((e) => {
+          if (page.live) page.live.error = (e as Error).message
+          draw()
+        })
+      return
+    }
+    if (deed.do === "replyTask") {
+      if (!page.live?.mcpUrl) return
+      const msg = deed.cancel ? "Cancelled." : (page.live.replies[deed.taskId] ?? "").trim()
+      if (!msg) {
+        page.live.error = "Write a follow-up message first."
+        return draw()
+      }
+      page.live.error = undefined
+      page.live.notice = undefined
+      void apiJson<{ task: TaskView; agentConnected?: boolean }>(`/api/tasks/${encodeURIComponent(deed.taskId)}/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ message: msg, ...(deed.cancel ? { cancel: true } : { reopen: true }) }),
+      })
+        .then((res) => {
+          if (deed.cancel && res.task.remarkIds?.length) {
+            const ids = new Set(res.task.remarkIds)
+            store.change((talk) => {
+              for (const r of talk.remarks) {
+                if (ids.has(r.id)) {
+                  delete r.sent
+                  delete r.answered
+                }
+              }
+            })
+          }
+          if (page.live) {
+            page.live.tasks = page.live.tasks.map((t) => (t.id === res.task.id ? res.task : t))
+            delete page.live.replies[deed.taskId]
+            if (typeof res.agentConnected === "boolean") page.live.agentConnected = res.agentConnected
+            page.live.notice = deed.cancel
+              ? "Task cancelled."
+              : res.agentConnected
+                ? "Follow-up sent to connected agent."
+                : "Follow-up queued — run work_on_next_task in your agent to continue."
+          }
+          draw()
+        })
+        .catch((e) => {
+          if (page.live) page.live.error = (e as Error).message
           draw()
         })
       return
@@ -1210,8 +1513,14 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     const { unsent, away } = waiting(s)
     const comments = unsent.length + away.length
     const drafts = draftsToRead(P).length
+    const activeTasks = page.live?.mcpUrl ? page.live.tasks.filter(isActiveWorkTask) : []
+    const openQs = activeTasks.reduce((n, t) => n + t.questions.filter((q) => !q.answer).length, 0)
     const talk = `Comments${comments > 0 ? ` ${comments}` : ""}`
-    const news = some(drafts, "draft", "drafts")
+    const newsParts: string[] = []
+    if (openQs > 0) newsParts.push(some(openQs, "question", "questions"))
+    else if (activeTasks.length > 0) newsParts.push(some(activeTasks.length, "task", "tasks"))
+    if (drafts > 0) newsParts.push(some(drafts, "draft", "drafts"))
+    const news = newsParts.join(", ")
     const number = changeOf(P, pair)?.number ?? stepOf(P, pair)?.number
     const isLocal = !!pair && "local" in pair
     const tab = (name: string | Drawn[], on: boolean, next: Partial<Look>, only = false, says?: string) =>
@@ -1234,13 +1543,13 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
       tab(phone() ? "Next" : "What’s next", k === "next", { view: { k: "next" } }),
       tab(`Changes ${P.changes.length}`, k === "changes", { view: { k: "changes" } }),
       // A narrow window has no room for both beside each other.
-      drafts > 0
+      news !== ""
         ? tab(
             [h("span", {}, talk), h("span", { class: "comma" }, ", "), h("span", { class: "news" }, news)],
             k === "talk",
             { view: { k: "talk" } },
             false,
-            `${talk}, ${news} to read`,
+            `${talk}, ${news}${drafts > 0 && openQs === 0 && activeTasks.length === 0 ? " to read" : ""}`,
           )
         : tab(talk, k === "talk", { view: { k: "talk" } }),
       (!!pair || !!P.since) &&
@@ -1946,6 +2255,434 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
               page.live.busy === "idea" ? "Creating…" : "Create idea file",
             ),
           ),
+        (g.id === "wb-active-tasks" || g.id === "wb-done-tasks") &&
+          !!page.live?.mcpUrl &&
+          (() => {
+            const live = page.live!
+            const list =
+              g.id === "wb-active-tasks" ? live.tasks.filter(isActiveWorkTask) : live.tasks.filter((t) => !isActiveWorkTask(t))
+            const statusText = (t: TaskView) =>
+              t.agreedAt
+                ? `Agreed ${day(t.agreedAt)}`
+                : t.status === "waiting_for_human"
+                  ? "Needs answer"
+                  : t.status === "working"
+                    ? "Working"
+                    : t.status === "done"
+                      ? "Done"
+                      : t.status === "cancelled"
+                        ? "Cancelled"
+                        : "Queued"
+            const intentLabel: Record<TaskIntentView, string> = {
+              draft: "Draft notes",
+              plan: "Plan",
+              build: "Build",
+              review: "Review PR",
+              ask: "Discuss",
+            }
+            return h(
+              "div",
+              { key: g.id, class: "wb-list" },
+              list.map((t) => {
+                const openQs = t.questions.filter((q) => q.answer === undefined)
+                const canAgree =
+                  !t.agreedAt &&
+                  t.status !== "cancelled" &&
+                  openQs.length === 0 &&
+                  (t.status === "done" || t.status === "working" || t.status === "waiting_for_human")
+                const agreeLabel =
+                  t.pr !== undefined
+                    ? `Agree to PR #${t.pr}`
+                    : t.intent === "review" || t.intent === "ask"
+                      ? "Mark done"
+                      : t.notes.length > 0 || (t.changed?.length ?? 0) > 0
+                        ? "Agree & stamp date"
+                        : "Agree"
+                const lastAgentNote = [...t.updates]
+                  .reverse()
+                  .find((u) => u.by === "agent" && u.kind !== "status" && u.message !== t.summary)
+                return h(
+                  "article",
+                  {
+                    key: t.id,
+                    class: `wb-card${openQs.length > 0 ? " wb-wait" : t.status === "done" && !t.agreedAt ? " wb-done" : ""}`,
+                  },
+                  h(
+                    "div",
+                    { class: "wb-top" },
+                    h("span", { class: `wb-st st-${t.status}` }, statusText(t)),
+                    h("span", { class: "wb-tag" }, intentLabel[t.intent]),
+                    h("span", { class: "wb-tag" }, t.delivery === "draft-pr" ? "Draft PR" : "Direct"),
+                    !!t.agent && h("span", { class: "wb-meta" }, t.agent),
+                    !!t.branch && h("span", { class: "wb-meta" }, t.branch),
+                    t.pr !== undefined &&
+                      (P.changes.some((c) => c.number === t.pr)
+                        ? h("button", { type: "button", class: "lk", onclick: () => follow({ change: t.pr! }) }, `PR #${t.pr}`)
+                        : h("span", { class: "wb-meta" }, `PR #${t.pr}`)),
+                  ),
+                  h("p", { class: "wb-title" }, t.title),
+                  t.notes.length > 0 &&
+                    h(
+                      "div",
+                      { class: "wb-chips" },
+                      t.notes.map((nid) =>
+                        P.mechanics[nid]
+                          ? h(
+                              "button",
+                              { key: nid, type: "button", class: "wb-chip", onclick: () => follow({ mech: nid }) },
+                              P.mechanics[nid]!.name,
+                            )
+                          : h("span", { key: nid, class: "wb-tag" }, nid),
+                      ),
+                    ),
+                  !!t.summary && h("p", {}, t.summary),
+                  !!lastAgentNote && h("p", { class: "wb-meta" }, lastAgentNote.message),
+                  t.questions.map((q) => {
+                    const qKey = `${t.id}:${q.id}`
+                    if (q.answer !== undefined) {
+                      return h("p", { key: q.id, class: "wb-meta" }, `Q: ${q.question} → ${q.answer}`)
+                    }
+                    return h(
+                      "div",
+                      { key: q.id, class: "wb-q" },
+                      h("p", {}, q.question),
+                      q.options.length > 0 &&
+                        h(
+                          "div",
+                          { class: "wb-acts" },
+                          q.options.map((opt) =>
+                            h(
+                              "button",
+                              {
+                                key: opt,
+                                type: "button",
+                                class: "opt",
+                                onclick: (e: MouseEvent) =>
+                                  act({ do: "answerTask", taskId: t.id, questionId: q.id, answer: opt }, e.currentTarget as HTMLElement),
+                              },
+                              opt,
+                            ),
+                          ),
+                        ),
+                      h(
+                        "div",
+                        { class: "wb-inline" },
+                        h("input", {
+                          type: "text",
+                          value: live.answers[qKey] ?? "",
+                          placeholder: "Or write your own answer…",
+                          oninput: (e: Event) => {
+                            live.answers[qKey] = (e.target as HTMLInputElement).value
+                            draw()
+                          },
+                          onkeydown: (e: KeyboardEvent) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault()
+                              act(
+                                { do: "answerTask", taskId: t.id, questionId: q.id, answer: live.answers[qKey] ?? "" },
+                                e.currentTarget as HTMLElement,
+                              )
+                            }
+                          },
+                        }),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "opt",
+                            onclick: (e: MouseEvent) =>
+                              act(
+                                { do: "answerTask", taskId: t.id, questionId: q.id, answer: live.answers[qKey] ?? "" },
+                                e.currentTarget as HTMLElement,
+                              ),
+                          },
+                          "Answer",
+                        ),
+                      ),
+                    )
+                  }),
+                  t.status !== "cancelled" &&
+                    !t.agreedAt &&
+                    h(
+                      "div",
+                      { class: "wb-inline" },
+                      h("input", {
+                        type: "text",
+                        value: live.replies[t.id] ?? "",
+                        placeholder: "Follow up or ask for a change…",
+                        oninput: (e: Event) => {
+                          live.replies[t.id] = (e.target as HTMLInputElement).value
+                          draw()
+                        },
+                        onkeydown: (e: KeyboardEvent) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            act({ do: "replyTask", taskId: t.id }, e.currentTarget as HTMLElement)
+                          }
+                        },
+                      }),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "opt",
+                          onclick: (e: MouseEvent) => act({ do: "replyTask", taskId: t.id }, e.currentTarget as HTMLElement),
+                        },
+                        "Reply",
+                      ),
+                    ),
+                  (canAgree || (t.status !== "done" && t.status !== "cancelled")) &&
+                    h(
+                      "div",
+                      { class: "wb-acts" },
+                      canAgree &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "main",
+                            onclick: (e: MouseEvent) => act({ do: "agreeTask", taskId: t.id }, e.currentTarget as HTMLElement),
+                          },
+                          agreeLabel,
+                        ),
+                      t.status !== "done" &&
+                        t.status !== "cancelled" &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "lk",
+                            onclick: (e: MouseEvent) => act({ do: "replyTask", taskId: t.id, cancel: true }, e.currentTarget as HTMLElement),
+                          },
+                          "Cancel",
+                        ),
+                    ),
+                )
+              }),
+            )
+          })(),
+        g.id === "wb-composer" &&
+          !!page.live?.mcpUrl &&
+          (() => {
+            const live = page.live!
+            const comp = live.composer
+            const intents: [TaskIntentView, string][] = [
+              ["draft", "Draft notes"],
+              ["plan", "Plan"],
+              ["build", "Build"],
+              ["review", "Review PR"],
+              ["ask", "Discuss"],
+            ]
+            const deliveries: [TaskDeliveryView, string][] = [
+              ["draft-pr", "Draft PR"],
+              ["direct", "Work directly"],
+            ]
+            const placeholders: Record<TaskIntentView, string> = {
+              draft: "Describe what should change, or a new idea (any unsent comments above are included)…",
+              plan: "What should the plan cover or keep in mind?",
+              build: "What should be built, fixed, or tested?",
+              review: "What should the PR review focus on?",
+              ask: "Ask a question about the mechanics or design…",
+            }
+            const pickable = Object.entries(P.mechanics)
+              .filter(([id]) => !comp.notes.includes(id))
+              .sort((a, b) => a[1].name.localeCompare(b[1].name))
+            return h(
+              "div",
+              { key: "wb-composer", class: "wb-compose" },
+              h(
+                "div",
+                { class: "wb-seg", role: "group", "aria-label": "Task type" },
+                intents.map(([val, label]) =>
+                  h(
+                    "button",
+                    {
+                      key: val,
+                      type: "button",
+                      class: comp.intent === val ? "y" : "",
+                      "aria-pressed": String(comp.intent === val),
+                      onclick: () => {
+                        comp.intent = val
+                        if (!comp.deliveryPinned) comp.delivery = defaultTaskDelivery(val)
+                        draw()
+                      },
+                    },
+                    label,
+                  ),
+                ),
+              ),
+              h(
+                "div",
+                { class: "wb-seg", role: "group", "aria-label": "Delivery mode" },
+                deliveries.map(([val, label]) =>
+                  h(
+                    "button",
+                    {
+                      key: val,
+                      type: "button",
+                      class: comp.delivery === val ? "y" : "",
+                      "aria-pressed": String(comp.delivery === val),
+                      onclick: () => {
+                        comp.delivery = val
+                        comp.deliveryPinned = true
+                        draw()
+                      },
+                    },
+                    label,
+                  ),
+                ),
+              ),
+              h(
+                "p",
+                { class: "wb-meta" },
+                comp.delivery === "draft-pr"
+                  ? "Opens a draft pull request on a branch so you can review and agree before merging."
+                  : "Edits your local branch directly so changes appear live on the wall.",
+              ),
+              comp.pull !== undefined &&
+                h(
+                  "div",
+                  { class: "wb-chips" },
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "wb-chip",
+                      onclick: () => {
+                        comp.pull = undefined
+                        draw()
+                      },
+                    },
+                    `PR #${comp.pull} ×`,
+                  ),
+                ),
+              comp.intent === "review" &&
+                comp.pull === undefined &&
+                P.changes.length > 0 &&
+                h(
+                  "select",
+                  {
+                    "aria-label": "Pick a pull request to review",
+                    value: "",
+                    onchange: (e: Event) => {
+                      const n = Number((e.target as HTMLSelectElement).value)
+                      if (Number.isInteger(n) && n > 0) comp.pull = n
+                      draw()
+                    },
+                  },
+                  h("option", { value: "" }, "Pick an open PR to review…"),
+                  P.changes.map((ch) => h("option", { key: ch.number, value: String(ch.number) }, `#${ch.number} ${ch.title}`)),
+                ),
+              (comp.notes.length > 0 || pickable.length > 0) &&
+                h(
+                  "div",
+                  { class: "wb-chips" },
+                  comp.notes.map((nid) =>
+                    h(
+                      "button",
+                      {
+                        key: nid,
+                        type: "button",
+                        class: "wb-chip",
+                        "aria-label": `Remove ${P.mechanics[nid]?.name ?? nid}`,
+                        onclick: () => {
+                          comp.notes = comp.notes.filter((x) => x !== nid)
+                          draw()
+                        },
+                      },
+                      `${P.mechanics[nid]?.name ?? nid} ×`,
+                    ),
+                  ),
+                  pickable.length > 0 &&
+                    h(
+                      "select",
+                      {
+                        "aria-label": "Add a mechanic to this task",
+                        value: "",
+                        onchange: (e: Event) => {
+                          const id = (e.target as HTMLSelectElement).value
+                          if (id && !comp.notes.includes(id)) comp.notes = [...comp.notes, id]
+                          draw()
+                        },
+                      },
+                      h("option", { value: "" }, "+ Add mechanic…"),
+                      pickable.map(([id, m]) => h("option", { key: id, value: id }, m.name)),
+                    ),
+                ),
+              h("textarea", {
+                "aria-label": "Task instructions",
+                value: comp.instructions,
+                rows: 3,
+                placeholder: placeholders[comp.intent],
+                oninput: (e: Event) => {
+                  comp.instructions = (e.target as HTMLTextAreaElement).value
+                  draw()
+                },
+              }),
+              h(
+                "div",
+                { class: "wb-acts" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "main",
+                    disabled: live.busy === "task",
+                    onclick: (e: MouseEvent) => act({ do: "sendTask" }, e.currentTarget as HTMLElement),
+                  },
+                  live.busy === "task" ? "Sending…" : "Send to agent",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "opt",
+                    onclick: (e: MouseEvent) => act({ do: "copyTask" }, e.currentTarget as HTMLElement),
+                  },
+                  "Copy prompt",
+                ),
+              ),
+            )
+          })(),
+        g.id === "wb-connect" &&
+          !!page.live?.mcpUrl &&
+          (() => {
+            const live = page.live!
+            const W = (t: string) => bits(P, t, [], layout().M).map(bit)
+            const snippet = JSON.stringify(
+              {
+                mcpServers: {
+                  "game-mechanics": {
+                    url: live.mcpUrl,
+                  },
+                },
+              },
+              null,
+              2,
+            )
+            return h(
+              "div",
+              { key: "wb-connect", class: "wb-compose" },
+              h(
+                "p",
+                {},
+                h("strong", {}, live.agentConnected ? "Agent active. " : "No agent connected yet. "),
+                ...W(
+                  "Connect any MCP client to `" +
+                    live.mcpUrl +
+                    "` (Streamable HTTP) or run `npx mechanics mcp` (stdio), then use the `work_on_next_task` prompt to pick up queued tasks.",
+                ),
+              ),
+              h("pre", { class: "task", tabindex: "0", "aria-label": "MCP server configuration" }, snippet),
+              h(
+                "p",
+                { class: "wb-meta" },
+                ...W(
+                  "Optional live wakeup: harnesses that support SEP-3415 MCP Events can run `watch_workbench` to react automatically on `task.created` and `question.answered`. Shell loops can stream NDJSON with `npx mechanics watch`.",
+                ),
+              ),
+            )
+          })(),
         !!g.flag && h("p", { class: "fl" }, h("span", { class: "sk", "aria-hidden": "true" }, "!"), h("span", {}, g.flag)),
         !!g.points?.length &&
           h(
@@ -2066,6 +2803,7 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
   })
 
   draw()
+  if (page.live?.mcpUrl) void fetchTasks()
   if (page.live && typeof EventSource === "function") {
     const es = new EventSource("/api/events")
     const alive = () => {
@@ -2086,6 +2824,10 @@ export function start(storage: () => Storage | undefined = () => localStorage) {
     es.addEventListener("overview", () => {
       if (!alive() || !page.live) return
       void fetchOverview(page.live.source)
+    })
+    es.addEventListener("tasks", () => {
+      if (!alive() || !page.live?.mcpUrl) return
+      void fetchTasks()
     })
     es.onerror = () => {
       if (!alive() || !page.live) return

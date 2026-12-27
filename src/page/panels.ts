@@ -3,7 +3,7 @@ import type { Change, Compared, Mech, Overview, PlanBlock, PlanDiff, PlanDoc, St
 import { excerpt, paired, reworded, type Piece } from "./diff.ts"
 import { inState, saidOf, search } from "./find.ts"
 import { areaName, mechAt, paintOf, side, type Layout, type Tile } from "./map.ts"
-import type { Talk, Target } from "./talk.ts"
+import type { Talk, Target, TaskDeliveryView, TaskIntentView, TaskView } from "./talk.ts"
 import {
   begins,
   bits,
@@ -40,7 +40,7 @@ export type View =
 
 /** What is copied for an agent: some comments, by their ids, or the owner's agreement to a draft. */
 export type Parcel = { ids: string[] } | { agree: number }
-/** What a button about comments or safe local owner edits does. */
+/** What a button about comments, safe local edits, or unified workbench tasks does. */
 export type Deed =
   | { do: "copy" | "copied"; what: Parcel }
   | { do: "copyBackup" }
@@ -53,6 +53,13 @@ export type Deed =
   | { do: "setAgreed"; id: string; date: string | null }
   | { do: "moveRoadmap"; index: number; delta: -1 | 1 }
   | { do: "createIdea" }
+  | { do: "startTask"; intent: TaskIntentView; note?: string; pull?: number }
+  | { do: "addTaskNote"; note: string }
+  | { do: "sendTask" }
+  | { do: "copyTask" }
+  | { do: "answerTask"; taskId: string; questionId: string; answer: string }
+  | { do: "agreeTask"; taskId: string }
+  | { do: "replyTask"; taskId: string; cancel?: boolean }
 /** `on`: one of a few to choose from, and whether it is chosen. */
 export type Act = { words: string; deed: Deed; on?: boolean }
 /** A place to write. `edit`: the comment that is being changed. */
@@ -98,7 +105,7 @@ export type Group = {
   /** The heading went, or came. */
   is?: "del" | "ins"
   /** Shown only when its heading is pressed. */
-  fold?: "changes" | "more" | "task" | "again" | "done" | "backup" | "idea"
+  fold?: "changes" | "more" | "task" | "again" | "done" | "backup" | "idea" | "tasksDone" | "connect"
   text?: Bit[][]
   blocks?: PlanItem[]
   points?: Bit[][]
@@ -115,13 +122,25 @@ export type Group = {
 }
 export type Panel = { title: string; meta?: string; swatch?: string; groups: Group[] }
 
-/** Live server state (present only when served by `mechanics serve`). */
+/** Live server + unified workbench state (present only when served by `mechanics serve`). */
 export type LiveState = {
   source: "main" | "local"
   branch: string
   folder: string
   connected: boolean
   mcpUrl?: string
+  agentConnected?: boolean
+  tasks: TaskView[]
+  composer: {
+    intent: TaskIntentView
+    delivery: TaskDeliveryView
+    deliveryPinned: boolean
+    notes: string[]
+    pull?: number
+    instructions: string
+  }
+  answers: Record<string, string>
+  replies: Record<string, string>
   idea: { name: string; area: string; desc: string }
   busy?: string
   notice?: string
@@ -696,7 +715,7 @@ export const statedAs = (s: Compared["stated"][number], to: Record<string, Mech>
           ? "Description rewritten"
           : `Edited: ${listed(s.edited!)}`
 
-function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
+function comparePanel({ P, g, pair, all, lead, live }: Shown): Panel {
   const D = comparedOf(P, pair)!
   const c = changeOf(P, pair)
   const step = stepOf(P, pair)
@@ -884,6 +903,7 @@ function comparePanel({ P, g, pair, all, lead }: Shown): Panel {
       meta: `#${c.number}${c.draft ? ", a draft" : ""}, opened ${dayAndYear(c.opened)}.${lead ? ` ${lead.meta}` : reachOf}${part}`,
       groups: groups(
         !lead && says,
+        !!live?.mcpUrl && { acts: [{ words: "Review PR with agent", deed: { do: "startTask", intent: "review", pull: c.number } }] },
         c.breaks.length > 0 && { title: "The check would fail", look: "bad", text: c.breaks.map(W) },
         ...(lead?.groups ?? []),
         !!lead && !!c.says && says,

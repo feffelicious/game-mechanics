@@ -65,9 +65,10 @@ show the branch you are on, so that you can look before the first merge. It need
 for the open pull requests. Without `gh` it says that they are missing. `-- --offline` asks nobody, `-- --no-open` only
 makes the page, and `-- --out <file>` puts it somewhere else.
 
-### Live local server (`mechanics serve`)
+### Live workbench and MCP (`mechanics serve`)
 
-`npm run mechanics:serve` serves the same map on `http://127.0.0.1:4173` (options: `--port <n>`, `--offline`, `--no-open`):
+`npm run mechanics:serve` serves the map on `http://127.0.0.1:4173` and an MCP Streamable HTTP endpoint on
+`http://127.0.0.1:4173/mcp` (options: `--port <n>`, `--offline`, `--no-open`):
 
 - **Local working tree or `main`.** Switch between your current branch and working tree (`Local`) and `main` in the header,
   or click **Diff local** to inspect uncommitted and branch changes against `main` word by word.
@@ -76,6 +77,28 @@ makes the page, and `-- --out <file>` puts it somewhere else.
 - **Safe owner edits (in Local view).** Stamp or clear `agreed: YYYY-MM-DD` on a mechanic card, reorder entries in
   `roadmap.md` with **↑**/**↓** while preserving headings and notes, or create a new `idea` mechanic file under **What's next**.
   Edit controls are hidden while viewing `main` or comparing a change.
+- **Unified Comments & tasks.** In live mode, **Comments** combines comments and agent tasks in one flow. Pick mechanics from
+  the wall (or click **Plan**, **Build**, **Fix gaps**, or **Review PR with agent**), choose a task type (**Draft notes**,
+  **Plan**, **Build**, **Review PR**, or **Discuss**) and delivery mode (**Draft PR** by default for **Draft notes** and
+  **Plan**; **Work directly** by default for **Build**, **Review PR**, and **Discuss** — always toggleable), and send directly
+  to `.git/mechanics/workbench.json` or copy the prompt. Comments sent in a task resolve automatically when the task finishes
+  and return to unsent if the task is cancelled.
+- **Consistent agreement.** Clicking **Agree** on a local/direct task stamps `agreed: YYYY-MM-DD` directly into its mechanic
+  files on disk; clicking **Agree** on a PR task records your agreement and notifies the agent to stamp `Agreed: YYYY-MM-DD`
+  on the pull request.
+
+#### Connecting an agent via MCP
+
+Connect any MCP client either over Streamable HTTP (`http://127.0.0.1:4173/mcp` while `mechanics serve` is running) or over
+stdio (`npx mechanics mcp`, sharing `.git/mechanics/workbench.json` with a cross-process lockfile). Both MCP 2026-07-28 and
+legacy 2025-11-25 clients are supported.
+
+- **Primary workflow (works in every MCP client today):** queue tasks or answer questions from the **Comments** panel, then
+  run the `work_on_next_task` prompt in your agent (or ask it to call `list_tasks`, `claim_task`, `ask_question`,
+  `check_mechanics`, and `complete_task`).
+- **Optional live wakeup (SEP-3415 MCP Events):** harnesses that support MCP Events (`io.modelcontextprotocol/events`) can run
+  the `watch_workbench` prompt to subscribe to `task.created`, `question.answered`, `task.agreed`, `task.feedback`, and
+  `mechanics.changed`. For shell scripts or custom monitors, `npx mechanics watch` streams those same events as NDJSON.
 
 ### Comments
 
